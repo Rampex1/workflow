@@ -133,10 +133,20 @@ Everything lives in `~/.config/herdr-app/`, which is `config/herdr/` in this rep
 - **Updating the repo:** copy only files I own. Leave out the generated `gpui-kit.d.ts` and `jsconfig.json`.
 - **Clones don't update:** the panel clones won't pick up Herdr updates. After a major Herdr update, re-clone from the new shipped versions and re-apply the changes.
 
+## nightsky (idle-tab screensaver)
+
+`config/nightsky/nightsky` is a single Python script (standard library only). `~/.local/bin/nightsky` is a symlink to it, and the README covers what it shows and how to use it. Keep these:
+
+- **Scenes:** `nightsky 1|2|3` (lake, aurora, seattle) picks one, the names work too, and no argument picks at random. The clock, date and session lines are shared; each scene is a `paint` / `minute` / `animate` triple in `SCENES`.
+- **Lock:** only a plain `q` quits. The terminal runs without signals (no `ISIG`, `IEXTEN` or `IXON`), so Ctrl-C/Z/\/S are just ignored keys, and bracketed paste is on, so a pasted `q` doesn't count. Don't add Cmd-B back as a second key: Rex binds it to the sidebar, and passing it through to nightsky from `init.lua` didn't work.
+- **Seattle:** the Stripe office (920 5th Ave, downtown) is a tower right of the clock (under it in a narrow tab), with Stripe's wordmark (#635BFF) lit on the roof. The city is drawn at twice the resolution and shown with Unicode octants, which Rex's renderer draws natively; the sky, water, clock and the other two scenes stay on half-blocks.
+- **Session list:** a Claude Code Stop hook runs `nightsky --notify`, which appends the time, the Rex tab and the folder to `~/.cache/nightsky-events`.
+- **Checking work:** run `./nightsky --check`, look at frames with `preview.py` (PNG), and compare `preview.py nightsky hash` before and after to prove that scenes you didn't mean to touch haven't changed. Say what you checked in previews and what only a look in Rex can confirm.
+
 ## Shell
 
 - `.zshrc` does not auto-start tmux or herdr.
-- `~/.local/bin` is on PATH, where `herdr-app` and `hc` live.
+- `~/.local/bin` is on PATH, where `herdr-app`, `hc` and the `nightsky` symlink live.
 
 ## Phone access (Herdr)
 

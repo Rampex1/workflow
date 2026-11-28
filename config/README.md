@@ -11,6 +11,7 @@ Migrating to a new machine or tool? Give [`SETUP-PROMPT.md`](SETUP-PROMPT.md) to
 | `nvim/`      | `~/.config/nvim/`        |
 | `ghostty/`   | `~/.config/ghostty/`     |
 | `tmux/`      | `~/.config/tmux/` (legacy) |
+| `nightsky/`  | `~/.local/bin/nightsky` (symlink), plus a Claude Code Stop hook |
 
 ## Install
 
@@ -25,6 +26,13 @@ cp -R ghostty nvim ~/.config/
 mkdir -p ~/.config/rex && cp rex/init.lua ~/.config/rex/ && rex config reload
 # Rex > Settings > General > Remote Control on, then:
 rex/settings.sh   # theme, font, glass, Option as Alt
+mkdir -p ~/.local/bin && ln -sf "$PWD/nightsky/nightsky" ~/.local/bin/nightsky   # symlink: edits here apply right away
+```
+
+For nightsky's list of finished Claude sessions, add this to the `hooks` of the `Stop` entry in `~/.claude/settings.json`:
+
+```json
+{ "type": "command", "command": "\"$HOME/.local/bin/nightsky\" --notify 2>/dev/null || true", "timeout": 5 }
 ```
 
 Open `nvim` once and lazy.nvim installs the plugins pinned in `lazy-lock.json`.
@@ -41,6 +49,19 @@ cp ~/.config/rex/init.lua rex/
 - `init.lua`: all key bindings (below). Herdr spaces are Rex sessions; tabs and panes are the same.
 - `settings.sh`: the settings Rex keeps in the app rather than a file: official Catppuccin Mocha (imported from `Catppuccin Mocha Official`, the same palette as Herdr's theme), dark, sidebar and window tinted with the theme, blue edge on the focused pane, unfocused panes dimmed text only, Glass style with glass panes (the blurred see-through look; needs macOS 26, skipped before that), JetBrainsMono Nerd Font Mono 18, ligatures off, Option sends Alt, key sequence hints on, and the sidebar on the left (sessions and their tabs, agent status on each tab; `Cmd-.` shows Activity grouped by session).
 - Ctrl-h/j/k/l is a Lua function in `init.lua`: it asks Rex what's in front of the focused pane and lets vim/nvim/fzf have the key, otherwise moves pane.
+
+## nightsky
+
+An idle-tab screensaver that doubles as a light lock. Run `nightsky` in a pane you're leaving: a clock, the date and tonight's moon phase over a night scene, with twinkling stars and the odd shooting star.
+
+- `nightsky` picks a scene at random; `nightsky 1`, `2` or `3` picks one (the names work too):
+  1. `lake`: a moonlit lake under the Milky Way; the moon shows tonight's real phase.
+  2. `aurora`: northern lights over a snowy pine forest.
+  3. `seattle`: the city across Elliott Bay, with the Space Needle, Mount Rainier, a ferry and the Stripe office with its wordmark on the roof. Windows go dark as the night wears on.
+- **Only `q` quits.** Other keys, Ctrl-C/Z/\, Esc and pastes do nothing. With Caps Lock on, `q` types `Q`, so turn it off first. It locks only that pane: clicking another pane or tab, Rex's shortcuts and closing the tab all still work.
+- **Finished sessions:** the Stop hook (`nightsky --notify`) logs each Claude Code session that finishes to `~/.cache/nightsky-events`. Sessions in the same Rex tab that finish while nightsky runs are listed under the date, and a shooting star marks each one.
+- **Needs:** `python3` (standard library only) and a terminal with 24-bit colour. The Seattle city is drawn with Unicode octants (2×4 block characters), which Rex draws itself. Before relying on another terminal, check that `python3 -c 'print("".join(map(chr, range(0x1CD00, 0x1CD40))))'` prints block shapes.
+- **Changing it:** `./nightsky --check` renders every scene at several sizes and tests the quit key. `preview.py` (needs Pillow) saves a frame as a PNG, drawn the way the terminal draws it, so you can see a change; `preview.py nightsky hash`, run before and after, tells you whether any frame changed.
 
 ## Herdr app (legacy)
 
