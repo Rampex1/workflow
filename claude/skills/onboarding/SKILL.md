@@ -67,9 +67,15 @@ Read `research/onboarding/<repo>.md` and `research/onboarding/quiz-log.md` (crea
 
 - **recall:** "Where is auth checked?"
 - **trace:** "A request hits `/upload`. Which files does it pass through, in order?"
-- **predict:** "What happens if Redis is down?" Have the user guess first, then check the code together.
+- **predict:** "What happens if Redis is down?" Have the user guess first. If it can be run, have them run it and paste the output; otherwise check the code together.
 - **locate:** "Where would you add a new field to the user profile?"
+- **spot the flaw:** "Someone says uploads are retried by the worker. What's wrong with that?" Use a plausible claim that is false in this code.
 
-Ground every question in the code, not just the doc. After each answer, grade it (right, partly right or wrong), show the correct answer with `path:line`, and add one line of why it matters. Don't give hints before the user answers.
+Ground every question in the code, not just the doc. Don't give hints before the user answers. Grade strictly: right means the user stated the key point themselves; a vague or incomplete answer is partly right; never credit them with an insight they didn't express.
+
+- **Wrong or partly right:** don't reveal the answer yet. Ask one narrower question that exposes the gap ("Then where does it get the user from?"), and let them try again. The logged result stays the first grade. If the user says "just tell me", skip the follow-up.
+- **Right:** about once a quiz, push back ("Are you sure? What about X?") and make them defend it.
+
+Then show the correct answer with `path:line` and add one line of why it matters.
 
 After the five, append each question to `quiz-log.md` with the date, the result and when it's next due: wrong → next quiz, partly right → in 3 days, right → in 10 days, right a second time in a row → retired. End with the score and the one topic to reread.
