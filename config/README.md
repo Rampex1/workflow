@@ -52,13 +52,14 @@ cp ~/.config/rex/init.lua rex/
 
 ## nightsky
 
-An idle-tab screensaver that doubles as a light lock. Run `nightsky` in a pane you're leaving: a clock, the date and tonight's moon phase over a night scene, with twinkling stars and the odd shooting star.
+An idle-tab screensaver that holds the keyboard while you're away. Run `nightsky` in a pane you're leaving: a clock, the date and tonight's moon phase over a night scene, with twinkling stars and the odd shooting star.
 
 - `nightsky` picks a scene at random; `nightsky 1`, `2` or `3` picks one (the names work too):
   1. `lake`: a moonlit lake under the Milky Way; the moon shows tonight's real phase.
   2. `aurora`: northern lights over a snowy pine forest.
   3. `seattle`: the city across Elliott Bay, with the Space Needle, Mount Rainier, a ferry and the Stripe office with its wordmark on the roof. Windows go dark as the night wears on.
-- **Only `q` quits.** Other keys, Ctrl-C/Z/\, Esc and pastes do nothing. With Caps Lock on, `q` types `Q`, so turn it off first. It locks only that pane: clicking another pane or tab, Rex's shortcuts and closing the tab all still work.
+- **Only `q` quits.** Other keys, Ctrl-C/Z/\, Esc and pastes do nothing. With Caps Lock on, `q` types `Q`, so turn it off first.
+- **Keys are held system-wide:** only `q`, Cmd-B (Rex's sidebar) and Ctrl-Cmd-Q (lock the Mac) get through, so Cmd-Tab, Spotlight, Mission Control and Rex's shortcuts do nothing. Give Rex Server Accessibility (System Settings › Privacy & Security › Accessibility) for this: it, not Rex.app, runs the shells, from `~/Library/Application Support/com.superlogical.rex/RexServer`; without it only macOS's own shortcuts (Cmd-Tab, Spotlight, Mission Control, spaces) are off, and nightsky says so under the date. The mouse and trackpad still work, so for a real lock press Ctrl-Cmd-Q. macOS keeps those shortcuts off after a process ends, so they're listed in `~/.cache/nightsky-hotkeys` and the next run turns them back on if nightsky was killed.
 - **Finished sessions:** the Stop hook (`nightsky --notify`) logs each Claude Code session that finishes to `~/.cache/nightsky-events`. Sessions in the same Rex tab that finish while nightsky runs are listed under the date, and a shooting star marks each one.
 - **Needs:** `python3` (standard library only) and a terminal with 24-bit colour. The Seattle city is drawn with Unicode octants (2×4 block characters), which Rex draws itself. Before relying on another terminal, check that `python3 -c 'print("".join(map(chr, range(0x1CD00, 0x1CD40))))'` prints block shapes.
 - **Changing it:** `./nightsky --check` renders every scene at several sizes and tests the quit key. `preview.py` (needs Pillow) saves a frame as a PNG, drawn the way the terminal draws it, so you can see a change; `preview.py nightsky hash`, run before and after, tells you whether any frame changed.
