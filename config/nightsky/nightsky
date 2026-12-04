@@ -7,10 +7,12 @@
               Stripe office with its wordmark lit on the roof; windows go dark as the night wears on
 
 `nightsky` picks one at random; `nightsky 2` (or `nightsky aurora`) picks that one.
-While it runs it holds the keyboard: only q (quit), Cmd-B (Rex's sidebar) and Ctrl-Cmd-Q (lock the Mac) get
-through, system-wide, so Cmd-Tab, Spotlight and Rex's shortcuts do nothing. That needs Accessibility for Rex Server (which runs Rex's shells); without
-it only Cmd-Tab, Spotlight and Mission Control are held, and nightsky says so. The mouse and trackpad still work, so
-it keeps out passing keystrokes, not a determined person: Ctrl-Cmd-Q is the real lock.
+While its tab is in front it holds the keyboard: only q (quit) and Ctrl-S h / Ctrl-S l (Rex's previous and next
+tab) get through, system-wide, so Cmd-Tab, Spotlight and Rex's other shortcuts do nothing. That needs Accessibility
+for Rex Server (which runs Rex's shells); without it only Cmd-Tab, Spotlight and Mission Control are held, and
+nightsky says so. Move to another tab or session and the keys are yours again until you come back (Rex reports focus
+to nightsky). The mouse and trackpad still work, so it keeps out passing keystrokes, not a determined person: the
+lock screen is the real lock.
 Claude Code sessions in the same Rex tab that finish while it runs are listed under the date
 (a Stop hook runs `nightsky --notify`). Outside Rex it lists every session.
 `nightsky --check` renders test frames of every scene.
@@ -739,7 +741,7 @@ def restore_hotkeys(cg):
 
 
 def hold_keys():
-    """Turn off macOS's own shortcuts in HOTKEYS, and swallow every key system-wide but q, Cmd-B and Ctrl-Cmd-Q.
+    """Turn off macOS's own shortcuts in HOTKEYS, and swallow every key system-wide but q, Ctrl-S h and Ctrl-S l.
     Returns whether keys are swallowed (that needs Accessibility for the terminal app) and a function that lets go."""
     import ctypes, ctypes.util, threading
     cg = ctypes.CDLL(ctypes.util.find_library("CoreGraphics"))
@@ -760,17 +762,23 @@ def hold_keys():
     cg.CGEventTapEnable.argtypes = vp, ctypes.c_bool
     cf.CFMachPortCreateRunLoopSource.restype, cf.CFMachPortCreateRunLoopSource.argtypes = vp, (vp, vp, ctypes.c_long)
     cf.CFRunLoopGetCurrent.restype, cf.CFRunLoopAddSource.argtypes = vp, (vp, vp, vp)
-    CMD, CTRL, MODS = 1 << 20, 1 << 18, 0xF << 17  # MODS: shift, control, option, command
-    # ponytail: key codes are where Q and B sit on a US layout; on another layout, map the letters with UCKeyTranslate
-    allow = {(12, 0), (11, CMD), (12, CMD | CTRL)}  # q, Cmd-B, Ctrl-Cmd-Q
+    CTRL, MODS = 1 << 18, 0xF << 17  # MODS: shift, control, option, command
+    # ponytail: key codes are where Q, S, H and L sit on a US layout; on another, map the letters with UCKeyTranslate
+    Q, PREFIX, NAV = (12, 0), (1, CTRL), {(4, 0), (37, 0)}  # q; Ctrl-S, Rex's prefix; then h or l
+    armed = False  # the last key down was Ctrl-S
 
     def seen(proxy, kind, event, _):
+        nonlocal armed
         if kind == 0xFFFFFFFE:  # macOS turned the tap off for being slow: turn it back on
             cg.CGEventTapEnable(tap, True)
         if kind not in (10, 11):
             return event
         key = cg.CGEventGetIntegerValueField(event, 9), cg.CGEventGetFlags(event) & MODS  # 9: the key code
-        return event if key in allow else None
+        if kind == 11:  # a key up: let any of the allowed keys come up, whatever modifiers are still held
+            return event if key[0] in (12, 1, 4, 37) else None
+        ok = key == Q or key == PREFIX or armed and key in NAV
+        armed = key == PREFIX
+        return event if ok else None
 
     hold_keys.callback = cb = CB(seen)  # kept alive for as long as the tap may call it
     tap = cg.CGEventTapCreate(1, 0, 0, 1 << 10 | 1 << 11, cb, None)  # the session, ahead of other taps, able to drop
@@ -786,6 +794,7 @@ def hold_keys():
     def release():
         if tap:
             cg.CGEventTapEnable(tap, False)
+            cf.CFMachPortInvalidate(vp(tap))  # its run loop has nothing left, so the thread ends
         restore_hotkeys(cg)
 
     return bool(tap), release
@@ -800,6 +809,12 @@ def unlocks(data):
     return any(m[1] for m in KEYS.finditer(data))
 
 
+def focused(data):
+    """True if the terminal last reported the tab coming into focus, False if leaving it, None if neither."""
+    seen = re.findall(rb"\x1b\[([IO])", data)
+    return seen[-1] == b"I" if seen else None
+
+
 def main(name):
     fd, out = sys.stdin.fileno(), sys.stdout
     saved = termios.tcgetattr(fd)
@@ -810,9 +825,9 @@ def main(name):
     mode[0] &= ~termios.IXON
     mode[3] &= ~(termios.ISIG | termios.IEXTEN)
     termios.tcsetattr(fd, termios.TCSANOW, mode)
-    out.write("\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[?2004h")  # bracketed paste, so a pasted q doesn't count
+    out.write("\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[?2004h\x1b[?1004h")  # bracketed paste (a pasted q doesn't count), focus
     rng, start = random.Random(), time.time()
-    shown, key, meteor, next_meteor, release = [], None, None, 4.0, lambda: None
+    shown, key, meteor, next_meteor, release = [], None, None, 4.0, None
     try:
         held, release = hold_keys()
         note = "" if held else "keys not held: allow Rex Server in Settings › Privacy & Security › Accessibility"
@@ -844,11 +859,21 @@ def main(name):
                     shown[i], last = c, i
             out.write("".join(buf) + "\x1b[?2026l")
             out.flush()
-            if select.select([fd], [], [], 1 / 24 if meteor else 1 / 8)[0] and unlocks(os.read(fd, 4096)):
-                break
+            if select.select([fd], [], [], 1 / 24 if meteor else 1 / 8)[0]:
+                data = os.read(fd, 4096)
+                if unlocks(data):
+                    break
+                front = focused(data)
+                if front is not None and front != bool(release):  # hold the keys only while this tab is in front
+                    if release:
+                        release()
+                        release = None
+                    else:
+                        release = hold_keys()[1]
     finally:
-        release()
-        out.write("\x1b[?2004l\x1b[0m\x1b[?7h\x1b[?25h\x1b[?1049l")
+        if release:
+            release()
+        out.write("\x1b[?1004l\x1b[?2004l\x1b[0m\x1b[?7h\x1b[?25h\x1b[?1049l")
         out.flush()
         termios.tcsetattr(fd, termios.TCSAFLUSH, saved)
 
@@ -859,6 +884,7 @@ if __name__ == "__main__":
     arg = names[int(arg) - 1] if arg.isdigit() and 1 <= int(arg) <= len(names) else arg
     if arg == "--check":
         assert all(map(unlocks, (b"q", b"xq", b"\x1b[Aq")))
+        assert focused(b"\x1b[Ox\x1b[I") is True and focused(b"\x1b[I\x1b[O") is False and focused(b"q") is None
         assert not any(map(unlocks, (b"x", b"Q", b"\x03", b"\x1a", b"\x1c", b"\x1b[200~quit\x1b[201~", b"\x1b[A", b"\x1bq")))
         for name in SCENES:
             for W, R in ((1, 1), (7, 3), (40, 12), (115, 36), (300, 90)):
