@@ -86,10 +86,10 @@ def test_trust_is_saved_once_per_folder(tmp_path):
     from orchestrator import trust
     cfg, agy = tmp_path / "config.toml", tmp_path / "settings.json"
     cfg.write_text('model = "x"\n\n[projects."/Users/me/Code/Old"]\ntrust_level = "trusted"\n')
-    agy.write_text(json.dumps({"trustedWorkspaces": ["/users/me/code/new"]}))  # case differs: still trusted
+    agy.write_text(json.dumps({"trustedWorkspaces": ["/users/me/code/new"]}))  # Antigravity is case-sensitive
     folder = tmp_path.__class__("/Users/me/Code/New")
-    assert trust.untrusted({"codex", "agy", "claude"}, folder, cfg, agy) == ["codex"]
-    trust.trust(["codex"], folder, cfg, agy)
+    assert trust.untrusted({"codex", "agy", "claude"}, folder, cfg, agy) == ["codex", "agy"]
+    trust.trust(["codex", "agy"], folder, cfg, agy)
     assert trust.untrusted({"codex", "agy"}, folder, cfg, agy) == []
     assert 'model = "x"' in cfg.read_text()  # existing settings untouched
 

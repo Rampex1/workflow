@@ -24,8 +24,9 @@ def _codex_trusted(folder: str, config: Path) -> bool:
 
 
 def _agy_trusted(folder: str, settings: Path) -> bool:
+    # Exact match: Antigravity itself compares case-sensitively (a saved ".../Github/x" doesn't cover ".../GitHub/x")
     data = json.loads(settings.read_text()) if settings.exists() else {}
-    return folder.lower() in (p.lower() for p in data.get("trustedWorkspaces", []))
+    return folder in data.get("trustedWorkspaces", [])
 
 
 def untrusted(clis: set[str], folder: Path, codex_config: Path = CODEX_CONFIG, agy_settings: Path = AGY_SETTINGS) -> list[str]:
