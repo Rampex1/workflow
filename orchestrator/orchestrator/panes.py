@@ -1,0 +1,133 @@
+"""Run each agent as a live interactive session in a Rex pane, one tab per CLI.
+
+An agent is done when it writes its report file. The pane then closes; Rex closes a tab with its last pane.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+from .models import ExecutionResult
+from .quota import is_rate_limit_error
+
+TAB_NAMES = {"claude": "Claude", "codex": "Codex", "agy": "Antigravity", "gemini": "Gemini"}
+POLL_S = 3.0
+CANCELLED = "cancelled"  # you closed the pane: stop this task, don't retry it on another model
+LIMIT_TAIL_LINES = 12  # only the bottom of the screen, so code that mentions "rate limit" doesn't trip it
+
+REPORT_INSTRUCTIONS = """
+
+---
+You are one agent in a team run by an orchestrator. Do only the task above.{read_only}
+When you are completely finished, write a short report to {report}. Its first line is a one-sentence
+summary (no heading); then what you did, the files you created or changed, and anything the next agent
+needs to know. Write that file as your very last
+step: as soon as it appears, the orchestrator closes this session."""
+
+
+def interactive_command(cli: str, model: str, effort: str, prompt: str, workdir: Path, auto: bool = True) -> list[str]:
+    """Interactive TUI with an initial prompt.
+
+    auto: each CLI's own automatic reviewer approves actions (Claude auto mode, Codex --approve-for-me in its
+    sandbox, Antigravity auto mode). Otherwise edits are approved and shell commands ask you in the pane.
+    """
+    if cli == "claude":
+        return ["claude", "--model", model, *(["--effort", effort] if effort else []),
+                "--permission-mode", "auto" if auto else "acceptEdits", prompt]
+    if cli == "codex":
+        approval = ["--approve-for-me"] if auto else ["-s", "workspace-write", "-a", "on-request"]
+        return ["codex", "-m", model, *(["-c", f"model_reasoning_effort={effort}"] if effort else []),
+                *approval, "--search", "-C", str(workdir), prompt]
+    if cli == "agy":
+        return ["agy", "--model", f"{model}-{effort}" if effort else model,
+                "--mode", "auto" if auto else "accept-edits", "-i", prompt]
+    if cli == "gemini":
+        return ["gemini", "--skip-trust", "-m", model, "--approval-mode", "auto_edit", "-i", prompt]
+    raise ValueError(f"unknown cli {cli}")
+
+
+def in_rex() -> bool:
+    return bool(os.environ.get("REX_BLOCK"))
+
+
+def _rex(*args: str) -> dict:
+    """Run a rex command with --json placed before any `--` (everything after `--` is the pane's command)."""
+    cut = args.index("--") if "--" in args else len(args)
+    out = subprocess.run(["rex", *args[:cut], "--json", *args[cut:]], capture_output=True, text=True, timeout=30)
+    if out.returncode != 0:
+        raise RuntimeError(f"rex {' '.join(args[:2])}: {out.stderr.strip()}")
+    return json.loads(out.stdout or "null")
+
+
+class RexPanes:
+    """Tracks one tab per CLI in the orchestrator's own Rex session."""
+
+    def __init__(self, title: str, workdir: Path, auto: bool = True) -> None:
+        self.title = title
+        self.workdir = workdir
+        self.auto = auto
+        self.live: dict[str, list[str]] = {}  # cli -> live block ids in its tab
+        self.lock = threading.Lock()
+
+    def open(self, cli: str, label: str, argv: list[str]) -> str:
+        with self.lock:
+            blocks = self.live.setdefault(cli, [])
+            if blocks:
+                res = _rex("split", "-b", blocks[-1], "--label", label, "--focus=false", "-c", str(self.workdir), "--", *argv)
+            else:
+                res = _rex("window", "new", f"{self.title} ({TAB_NAMES.get(cli, cli)})", "--focus=false",
+                           "-c", str(self.workdir), "--", *argv)
+            block = res["block_ids"][0]
+            blocks.append(block)
+            return block
+
+    def close(self, cli: str, block: str) -> None:
+        with self.lock:
+            subprocess.run(["rex", "block", "close", block], capture_output=True)
+            if block in self.live.get(cli, []):
+                self.live[cli].remove(block)
+
+    @staticmethod
+    def alive(block: str) -> bool:
+        return subprocess.run(["rex", "block", "inspect", block, "--json"], capture_output=True).returncode == 0
+
+    @staticmethod
+    def tail(block: str) -> str:
+        out = subprocess.run(["rex", "capture", "-b", block, "--trim"], capture_output=True, text=True).stdout
+        return "\n".join(out.splitlines()[-LIMIT_TAIL_LINES:])
+
+    def execute(self, task_id: str, cli: str, model: str, effort: str, prompt: str, read_only: bool,
+                report: Path, timeout_s: float) -> ExecutionResult:
+        report.unlink(missing_ok=True)
+        note = " Do not change any project files; only read, then write the report." if read_only else ""
+        full = prompt + REPORT_INSTRUCTIONS.format(read_only=note, report=report)
+        argv = interactive_command(cli, model, effort, full, self.workdir, self.auto)
+        start = time.monotonic()
+        try:
+            block = self.open(cli, task_id, argv)
+        except (RuntimeError, OSError, ValueError, KeyError, subprocess.TimeoutExpired) as exc:
+            return ExecutionResult(task_id, cli, model, "failed", error=str(exc), command=argv)
+
+        def result(status: str, output: str = "", error: str = "") -> ExecutionResult:
+            return ExecutionResult(task_id, cli, model, status, output=output, error=error,
+                                   duration_s=round(time.monotonic() - start, 1), command=argv)
+
+        while time.monotonic() - start < timeout_s:
+            time.sleep(POLL_S)
+            if report.exists() and report.stat().st_size:
+                time.sleep(POLL_S)  # let the agent finish writing
+                self.close(cli, block)
+                return result("success", output=report.read_text())
+            if not self.alive(block):
+                self.close(cli, block)
+                return result("failed", error=f"{CANCELLED}: pane closed before the agent wrote its report")
+            screen = self.tail(block)
+            if is_rate_limit_error(screen):
+                self.close(cli, block)
+                return result("failed", error=f"usage limit shown in pane: {screen[-300:]}")
+        return result("failed", error=f"timed out after {timeout_s:.0f}s; pane left open for you to check")

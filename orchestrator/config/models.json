@@ -1,0 +1,80 @@
+{
+  "as_of": "2026-12-14",
+  "limits": {"session": 80, "weekly": 90, "about": "Stop using a tool once this % of a usage window is spent (session = 5-hour window, weekly = 7-day). The rest is kept for you to use by hand."},
+  "method": "Skill scores are 0-10. coding <- Terminal-Bench 4.1 (Artificial Analysis harness); frontend <- WebDev Arena Elo; debugging/planning/review <- AA Intelligence Index plus reviewer notes; writing <- LMArena text Elo plus reviews; image <- Image Arena. Where no benchmark exists the score is a judgment call and says so in notes. cost = relative quota burn per task (1 cheap .. 5 expensive) from API price and verbosity. Re-check with `orchestrate models` after editing; tune by hand when a model surprises you.",
+  "models": [
+    {
+      "id": "gpt-6.3-astra", "cli": "codex", "arg": "gpt-6.3-astra", "cost": 5,
+      "skills": {"planning": 9.5, "research": 9, "writing": 8, "coding": 9.5, "frontend": 10, "debugging": 9.5, "review": 9, "data": 9},
+      "notes": "$8/$40. AA index 64 (Max). TB4.1 63.6% (AA; OpenAI self-reports 67.3%). WebDev #1 at 1951. Weak: rubric-graded tasks (screenshot bug-fix 43.1%), sometimes overshoots the request. Writing score is judgment (no text Elo).",
+      "sources": ["https://developers.openai.com/api/docs/pricing", "https://artificialanalysis.ai/models/gpt-6-3-astra", "https://arena.ai/leaderboard/webdev", "https://www.vals.ai/blogs/gpt-6-3-astra-evaluation", "https://openai.com/index/introducing-gpt-6-3-astra"]
+    },
+    {
+      "id": "gpt-6.2-sol", "cli": "codex", "arg": "gpt-6.2-sol", "cost": 2,
+      "skills": {"planning": 8, "research": 8, "writing": 7.5, "coding": 8.5, "frontend": 7.5, "debugging": 8, "review": 8, "data": 8},
+      "notes": "$2/$10. AA index 57, TB4.1 60.1%, WebDev 1754 (#9). Best value in Codex (~$1.01 per AA task).",
+      "sources": ["https://developers.openai.com/api/docs/pricing", "https://artificialanalysis.ai/models/gpt-6-2-sol", "https://arena.ai/leaderboard/webdev"]
+    },
+    {
+      "id": "gpt-6.1-terra", "cli": "codex", "arg": "gpt-6.1-terra", "cost": 2,
+      "skills": {"planning": 7, "research": 7, "writing": 6.5, "coding": 7.5, "frontend": 6.5, "debugging": 7, "review": 6.5, "data": 7},
+      "notes": "$1/$5. AA index 51, TB4.1 56.6%. Vendor: good at visual understanding and computer use. Frontend score is judgment (unranked on WebDev).",
+      "sources": ["https://developers.openai.com/api/docs/pricing", "https://artificialanalysis.ai/models/gpt-6-1-terra"]
+    },
+    {
+      "id": "gpt-6-luna", "cli": "codex", "arg": "gpt-6-luna", "cost": 1,
+      "skills": {"planning": 4, "research": 4, "writing": 4, "coding": 3, "frontend": 3, "debugging": 3, "review": 3, "data": 3},
+      "notes": "$0.10/$0.50. AA index 28, TB4.1 12.6%. Only for trivial edits and formatting.",
+      "sources": ["https://developers.openai.com/api/docs/pricing", "https://artificialanalysis.ai/models/gpt-6-luna"]
+    },
+    {
+      "id": "codex-image", "cli": "codex", "arg": "gpt-6.2-sol", "cost": 3,
+      "skills": {"image": 9},
+      "prompt_prefix": "Use your built-in image generation tool for this. Save every image as a file in the working directory under ./assets/ and reply with the file paths and a one-line description of each.\n\n",
+      "notes": "Codex's image_generation feature (GPT Image). gpt-image-2.6-sunburst is #2 on Image Arena at 1415; strong at text-heavy layouts (thumbnails). Which gpt-image version Codex uses is unconfirmed (2.5 is confirmed in Codex). Driven by gpt-6.2-sol to keep the text side cheap.",
+      "sources": ["https://arena.ai/leaderboard/text-to-image", "https://openai.com/index/introducing-chatgpt-images-2-5/"]
+    },
+    {
+      "id": "claude-fable-5-2", "cli": "claude", "arg": "fable", "cost": 5,
+      "skills": {"planning": 10, "research": 9.5, "writing": 9.5, "coding": 9.5, "frontend": 8.5, "debugging": 10, "review": 9.5, "data": 9},
+      "notes": "$8/$40, ~$26.54 per AA task. AA index 65 (#1). TB4.1 61.6% (AA). WebDev 1817, text Elo 1502. Anthropic recommends Opus 5.5 for daily coding; save Fable for the hardest work.",
+      "sources": ["https://platform.claude.com/docs/en/about-claude/pricing", "https://artificialanalysis.ai/models/releases/claude-fable-5-2", "https://arena.ai/leaderboard/webdev", "https://www.anthropic.com/news/claude-fable-and-mythos-5-2"]
+    },
+    {
+      "id": "claude-opus-5-5", "cli": "claude", "arg": "opus", "cost": 4,
+      "skills": {"planning": 9, "research": 9, "writing": 9.5, "coding": 8.5, "frontend": 8.5, "debugging": 9, "review": 9.5, "data": 8.5},
+      "notes": "$4/$20 but very verbose (~173k output tokens per AA task), so cost 4. AA index 59, TB4.1 59.1%, WebDev 1818 (#2), text Elo 1507. Known for clear writing.",
+      "sources": ["https://platform.claude.com/docs/en/about-claude/pricing", "https://artificialanalysis.ai/models/claude-opus-5-5", "https://arena.ai/leaderboard/text", "https://the-decoder.com/claude-opus-5-5-matches-fable-5-1-at-40-percent-lower-cost-as-anthropic-promises-to-fix-claudish-writing/"]
+    },
+    {
+      "id": "claude-sonnet-5-5", "cli": "claude", "arg": "sonnet", "cost": 2,
+      "skills": {"planning": 8, "research": 8, "writing": 8.5, "coding": 9, "frontend": 8, "debugging": 8, "review": 8, "data": 8.5},
+      "notes": "$2/$10. AA index 55 but TB4.1 65.2%, the best terminal-agent score per dollar here. WebDev 1771.",
+      "sources": ["https://platform.claude.com/docs/en/about-claude/pricing", "https://artificialanalysis.ai/models/claude-sonnet-5-5", "https://arena.ai/leaderboard/webdev"]
+    },
+    {
+      "id": "claude-haiku-5-5", "cli": "claude", "arg": "haiku", "cost": 1,
+      "skills": {"planning": 5, "research": 5, "writing": 6, "coding": 4.5, "frontend": 4, "debugging": 4, "review": 5, "data": 5},
+      "notes": "$0.10/$0.50 up to 100k-token prompts, $0.50/$2.50 above. AA index 37, TB4.1 33.3%. Good for summaries, formatting, short copy.",
+      "sources": ["https://platform.claude.com/docs/en/about-claude/pricing", "https://artificialanalysis.ai/models/claude-haiku-5-5"]
+    },
+    {
+      "id": "gemini-4-hydrogen", "cli": "agy", "arg": "gemini-4-hydrogen", "cost": 2,
+      "skills": {"planning": 6, "research": 7, "writing": 7, "coding": 7, "frontend": 6.5, "debugging": 7, "review": 6.5, "data": 7.5},
+      "notes": "$1.50/$7.50. AA index 54 (xhigh), TB4.1 55.1%. Separate weekly quota in Antigravity. Executes plans better than it makes them, so planning is scored low. agy takes effort as a model suffix.",
+      "sources": ["https://aistudio.google.com/docs/pricing", "https://artificialanalysis.ai/models/releases/gemini-4-hydrogen", "https://www.analyticsvidhya.com/blog/2026/11/gemini-4-hydrogen-review/"]
+    },
+    {
+      "id": "gemini-3.5-flash", "cli": "gemini", "arg": "gemini-3.5-flash", "cost": 1, "efforts": false,
+      "skills": {"research": 7, "writing": 6, "planning": 5, "data": 5, "coding": 2},
+      "notes": "Needs GEMINI_API_KEY (AI Studio free tier). GPQA 92.2% but TB4.1 6.6%: fine for reading and summarizing, not for agentic coding. AA marks it deprecated.",
+      "sources": ["https://artificialanalysis.ai/models/gemini-3-5-flash"]
+    },
+    {
+      "id": "gemini-3.1-flash-lite", "cli": "gemini", "arg": "gemini-3.1-flash-lite", "cost": 1, "efforts": false,
+      "skills": {"research": 5, "writing": 4, "data": 3},
+      "notes": "Needs GEMINI_API_KEY. $0.25/$1.50. AA index 6, GPQA 82.2%. Bulk summarizing only.",
+      "sources": ["https://aistudio.google.com/docs/pricing", "https://artificialanalysis.ai/models/gemini-3-1-flash-lite"]
+    }
+  ]
+}

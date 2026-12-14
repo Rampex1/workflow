@@ -1,0 +1,100 @@
+import json
+import time
+
+import pytest
+
+from orchestrator.cli import MODELS
+from orchestrator.models import ModelProfile, TaskNode
+from orchestrator.planner import parse_tasks, waves
+from orchestrator.quota import QuotaStore
+from orchestrator.router import TaskRouter, load_models
+
+CHEAP = ModelProfile("cheap", "a", "cheap", cost=1, skills={"coding": 6})
+PRICEY = ModelProfile("pricey", "b", "pricey", cost=5, skills={"coding": 9.5})
+
+
+def router(tmp_path, *models):
+    return TaskRouter(list(models), QuotaStore(tmp_path / "q.json"), usable=lambda cli: True)
+
+
+def test_easy_work_goes_cheap_hard_work_goes_best(tmp_path):
+    r = router(tmp_path, CHEAP, PRICEY)
+    assert r.route("coding", "low")[0].model_id == "cheap"
+    assert r.route("coding", "critical")[0].model_id == "pricey"
+    assert [x.model_id for x in r.route("coding", "critical")] == ["pricey"]  # cheap is below the skill floor
+
+
+def test_spent_quota_is_skipped_until_it_resets(tmp_path):
+    r = router(tmp_path, CHEAP, PRICEY)
+    r.quota.mark_exhausted("b", "usage limit reached")
+    assert [x.model_id for x in r.route("coding", "high")] == []  # cheap (6) is under the high floor (7)
+    r.quota.data["b"]["until"] = time.time() - 1
+    assert r.route("coding", "high")[0].model_id == "pricey"
+
+
+def test_stop_limits_pause_a_tool_until_its_window_resets(tmp_path):
+    from orchestrator.quota import budget, codex_windows
+    now, later = 1000.0, 9000.0
+    limits = {"session": 80, "weekly": 90}
+    # session 40% of an 80% stop -> half the budget left; weekly 45% of 90 -> half too
+    assert budget([{"kind": "session", "used": 40, "resets_at": later}], limits, now)[0] == 50.0
+    # weekly at 91% -> paused until the weekly reset, even though the session window is fine
+    left, why, until = budget([{"kind": "session", "used": 10, "resets_at": later},
+                               {"kind": "weekly", "used": 91, "resets_at": later + 1}], limits, now)
+    assert (left, until) == (0.0, later + 1) and "weekly" in why
+    # a window whose reset already passed counts as unused
+    assert budget([{"kind": "session", "used": 99, "resets_at": 500}], limits, now)[0] == 100.0
+    ev = {"payload": {"rate_limits": {"primary": {"used_percent": 85, "window_minutes": 300, "resets_at": 2000},
+                                      "secondary": {"used_percent": 31, "window_minutes": 10080, "resets_at": 5000}}}}
+    assert [w["kind"] for w in codex_windows(ev)] == ["session", "weekly"]
+    q = QuotaStore(tmp_path / "q.json")
+    q.data["codex"] = {"windows": codex_windows(ev)}
+    assert q.remaining("codex", now) == 0.0  # session 85% >= 80% stop
+
+
+def test_waves_and_plan_validation():
+    t = lambda i, *d: TaskNode(i, i, "coding", "low", "p", list(d))
+    assert waves([t("a"), t("b", "a"), t("c", "a"), t("d", "b", "c")]) == [["a"], ["b", "c"], ["d"]]
+    with pytest.raises(ValueError):
+        waves([t("a", "b"), t("b", "a")])
+    with pytest.raises(ValueError):
+        parse_tasks(json.dumps({"name": "x", "tasks": [{"id": "x", "title": "x", "skill": "nope", "complexity": "low", "prompt": "p"}]}), ["coding"])
+
+
+def test_shipped_models_file_loads_and_every_skill_has_a_route():
+    models = load_models(MODELS)
+    skills = {s for m in models for s in m.skills}
+    for s in skills:
+        assert any(m.skills.get(s, 0) >= 8 for m in models), f"no strong model for {s}"
+
+
+def test_resume_status_reads_reports_left_after_the_orchestrator_closed(tmp_path):
+    from orchestrator.resume import resume_context, task_status
+    run = tmp_path / ".orchestrate" / "20261214-120000"
+    run.mkdir(parents=True)
+    tasks = [{"id": i, "title": i.title()} for i in ("rules", "art", "cards")]
+    (run / "plan.json").write_text(json.dumps({"goal": "make a board game", "tasks": tasks}))
+    (run / "results.json").write_text(json.dumps({"art": {"status": "failed", "error": "cancelled: pane closed"}}))
+    (run / "rules.md").write_text("Wrote RULES.md")  # finished after the orchestrator was closed
+    assert task_status(run) == {"rules": ("done", "Wrote RULES.md"), "art": ("failed", "cancelled: pane closed"),
+                                "cards": ("not finished", "the run was closed before this task finished")}
+    goal, ctx = resume_context(tmp_path)
+    assert goal == "make a board game" and "Plan ONLY the work that is still left" in ctx
+
+
+def test_trust_is_saved_once_per_folder(tmp_path):
+    from orchestrator import trust
+    cfg, agy = tmp_path / "config.toml", tmp_path / "settings.json"
+    cfg.write_text('model = "x"\n\n[projects."/Users/me/Code/Old"]\ntrust_level = "trusted"\n')
+    agy.write_text(json.dumps({"trustedWorkspaces": ["/users/me/code/new"]}))  # case differs: still trusted
+    folder = tmp_path.__class__("/Users/me/Code/New")
+    assert trust.untrusted({"codex", "agy", "claude"}, folder, cfg, agy) == ["codex"]
+    trust.trust(["codex"], folder, cfg, agy)
+    assert trust.untrusted({"codex", "agy"}, folder, cfg, agy) == []
+    assert 'model = "x"' in cfg.read_text()  # existing settings untouched
+
+
+def test_dashboard_note_skips_markdown_headings():
+    from orchestrator.ui import short_model, summary_line
+    assert summary_line("# Haiku Task Report\n\n- Wrote haiku.txt with 3 lines.\n") == "Wrote haiku.txt with 3 lines."
+    assert [short_model(m) for m in ("gpt-6.2-sol", "gemini-4-hydrogen", "haiku")] == ["6.2 Sol", "4 Hydrogen", "Haiku"]
