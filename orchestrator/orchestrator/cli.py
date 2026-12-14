@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -21,12 +22,13 @@ from .quota import QuotaStore
 from .resume import follow_up_context, resume_context
 from . import tokens, trust, voice
 from rich.markdown import Markdown
+from rich.cells import cell_len
 from rich.markup import escape
 from rich.panel import Panel
 from rich.text import Text
 
 from .adapters import execute
-from .ui import (for_you, summary_line, PHONE_AFTER_S, PROMPT, Board, Dashboard, PlainLog, banner, board_view, console, last_line, phone,
+from .ui import (for_you, hide_paths, name_images, summary_line, PHONE_AFTER_S, PROMPT, Board, Dashboard, PlainLog, banner, board_view, console, last_line, phone,
                  prompt_active, rex_status, say, show_plan)
 from .router import Outcomes, TaskRouter, load_models
 from .runner import Claims, run_plan
@@ -196,7 +198,8 @@ def prompt_loop(a, workdir: Path, first: str | None = None) -> int:
             board.report()
             try:
                 prompt_active.set()
-                line = input(PROMPT).strip()
+                raw = input(PROMPT)
+                line = raw.strip()
                 last_line[0] = line
             except EOFError:
                 print()
@@ -215,6 +218,9 @@ def prompt_loop(a, workdir: Path, first: str | None = None) -> int:
                     readline.add_history(line)
             if readline and line:
                 readline.append_history_file(1, hist)
+            if (named := name_images(line)) != line:  # show pasted images as [Image #n], not their paths
+                _retype(raw, hide_paths(named))
+                line = named
             if line in ("exit", "quit", "q"):
                 busy = board.active()
                 if busy and not leaving:
@@ -429,10 +435,20 @@ def _triage(line: str, a, workdir: Path, board: Board, claims: Claims) -> None:
         return _start(line, a, workdir, board, claims)
     if reply:
         board.said("Orchestrator", reply)
-        say(Panel(Markdown(reply), title=f"[grey50]{escape(line)}[/]", title_align="left",
+        say(Panel(Markdown(reply), title=f"[grey50]{escape(hide_paths(line))}[/]", title_align="left",
                   border_style="grey35", padding=(0, 1)))
     if action == "plan":
         _start(goal or line, a, workdir, board, claims, label=label if goal else "")
+
+
+def _retype(raw: str, shown: str) -> None:
+    """Replace the line you just entered on screen (it may have wrapped) with `shown`."""
+    if not sys.stdout.isatty():
+        return
+    rows = max(1, -(-(2 + cell_len(raw)) // shutil.get_terminal_size().columns))  # "› " + what you typed
+    sys.stdout.write(f"\x1b[{rows}A\r\x1b[J")
+    sys.stdout.flush()
+    console.print(Text.assemble(("› ", "bold #d97757"), shown))
 
 
 @contextmanager

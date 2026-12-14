@@ -591,3 +591,13 @@ def test_a_finished_run_says_what_it_needs_from_you_and_whats_next():
     quiet = wrap_up(TaskPlan("g", "n", "t", plan.tasks), {"title": ExecutionResult(
         "title", "claude", "sonnet", "success", output="Done.\n## For you\nNothing.")})
     assert quiet == "- **Review title screen**: Done."
+
+
+def test_pasted_images_show_as_numbers_and_reach_agents_as_paths(monkeypatch, tmp_path):
+    from orchestrator import ui
+    monkeypatch.setattr(ui, "images", [])
+    shot = tmp_path / "rex clip.png"; shot.write_bytes(b"")
+    escaped = str(shot).replace(" ", "\\ ")
+    line = ui.name_images(f"does this look right {escaped} and '{shot}' vs logo.png /no/such.png")
+    assert line.count(f"[Image #1: {shot}]") == 2  # same file, same number
+    assert ui.hide_paths(line) == "does this look right [Image #1] and [Image #1] vs logo.png /no/such.png"

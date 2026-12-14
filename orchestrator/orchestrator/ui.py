@@ -420,6 +420,32 @@ class PlainLog:
 
 # --- Several runs at once, with the prompt free -------------------------------------------------
 
+# A pasted image arrives as its file path (maybe quoted, spaces escaped). The agents get it as
+# "[Image #1: /path.png]" so they can open it; you only see "[Image #1]", like in Claude Code.
+_EXT = r"\.(?:png|jpe?g|gif|webp|heic|tiff?|bmp)"
+IMAGE_PATH = re.compile(rf"""(['"])((?:~|/)[^'"\n]+?{_EXT})\1|((?:~|/)(?:\\.|[^\s'"\\])+?{_EXT})(?=\s|$)""",
+                        re.IGNORECASE)  # quoted (spaces allowed), or bare with spaces escaped
+IMAGE_TAG = re.compile(r"\[Image #(\d+): [^\]]+\]")
+images: list[str] = []  # pasted paths this session; [Image #n] is images[n - 1]
+
+
+def name_images(line: str) -> str:
+    """Pasted image paths in `line` become "[Image #n: path]" (numbered once per path)."""
+    def tag(m: re.Match) -> str:
+        path = os.path.expanduser(m.group(2) or re.sub(r"\\(.)", r"\1", m.group(3)))
+        if not os.path.isfile(path):
+            return m.group(0)  # just text that looks like a path
+        if path not in images:
+            images.append(path)
+        return f"[Image #{images.index(path) + 1}: {path}]"
+    return IMAGE_PATH.sub(tag, line)
+
+
+def hide_paths(text: str) -> str:
+    """What you see of a line: "[Image #1]" without the path."""
+    return IMAGE_TAG.sub(r"[Image #\1]", text)
+
+
 PROMPT = "\001\x1b[1;38;2;217;119;87m\002›\001\x1b[0m\002 "  # \001 \002: zero-width for readline
 _PROMPT_SEEN = PROMPT.replace("\001", "").replace("\002", "")
 _OUT = threading.Lock()
@@ -473,7 +499,8 @@ class Board:
 
     def add(self, goal: str, label: str = "") -> dict:
         """goal: the full request the planner gets; label: the few words you see (the goal, cut short)."""
-        label = label or (goal if len(goal) <= LABEL_CHARS else goal[:LABEL_CHARS - 1].rstrip() + "…")
+        seen = hide_paths(goal)
+        label = label or (seen if len(seen) <= LABEL_CHARS else seen[:LABEL_CHARS - 1].rstrip() + "…")
         with self._lock:
             job = {"n": len(self.jobs) + 1, "goal": goal, "label": label, "state": "planning", "dash": None,
                    "stop": threading.Event(), "t0": time.monotonic()}
