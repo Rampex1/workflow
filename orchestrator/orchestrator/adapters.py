@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import json
+import os
+import signal
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any
 
 from .models import ExecutionResult
+from .panes import CANCELLED
 
 
 def _agy(prompt, model, effort, read_only, schema_file, out_file, workdir):
@@ -68,8 +72,9 @@ def extract_text(raw: str) -> str:
 def execute(
     task_id: str, cli: str, model: str, prompt: str, workdir: Path, *, effort: str = "medium",
     read_only: bool = False, schema: dict[str, Any] | None = None, timeout_s: float = 900.0,
-    dry_run: bool = False,
+    dry_run: bool = False, stop: threading.Event | None = None,
 ) -> ExecutionResult:
+    """Run one headless agent to the end. Setting `stop` ends it early (and everything it started)."""
     with tempfile.TemporaryDirectory(prefix="orch_") as tmp:
         schema_file = None
         if schema is not None:
@@ -82,14 +87,38 @@ def execute(
 
         start = time.monotonic()
         try:
-            proc = subprocess.run(cmd, cwd=workdir, capture_output=True, text=True,
-                                  timeout=timeout_s, stdin=subprocess.DEVNULL)
-        except (OSError, subprocess.TimeoutExpired) as exc:
+            # own process group, so stopping it also ends the tools the agent started
+            proc = subprocess.Popen(cmd, cwd=workdir, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                    stdin=subprocess.DEVNULL, start_new_session=True)
+        except OSError as exc:
             return ExecutionResult(task_id, cli, model, "failed", error=str(exc), command=cmd)
+        while True:
+            try:
+                stdout, stderr = proc.communicate(timeout=1)
+                break
+            except subprocess.TimeoutExpired:
+                over = time.monotonic() - start > timeout_s
+                if over or (stop and stop.is_set()):
+                    _kill(proc)
+                    error = f"timed out after {timeout_s:.0f}s" if over else f"{CANCELLED}: stopped by you"
+                    return ExecutionResult(task_id, cli, model, "failed", error=error, command=cmd,
+                                           duration_s=round(time.monotonic() - start, 1))
         dur = round(time.monotonic() - start, 1)
 
-        raw = out_file.read_text().strip() if out_file.exists() else proc.stdout.strip()
+        raw = out_file.read_text().strip() if out_file.exists() else stdout.strip()
         if proc.returncode != 0 or '"is_error": true' in raw or '"is_error":true' in raw:
-            err = (proc.stderr.strip() or raw or f"exit {proc.returncode}")[-2000:]
+            err = (stderr.strip() or raw or f"exit {proc.returncode}")[-2000:]
             return ExecutionResult(task_id, cli, model, "failed", error=err, duration_s=dur, command=cmd)
         return ExecutionResult(task_id, cli, model, "success", output=extract_text(raw), duration_s=dur, command=cmd)
+
+
+def _kill(proc: subprocess.Popen) -> None:
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(proc.pid, sig)
+            proc.wait(timeout=5)
+            return
+        except subprocess.TimeoutExpired:
+            continue
+        except ProcessLookupError:
+            return

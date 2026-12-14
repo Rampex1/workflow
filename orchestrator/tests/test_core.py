@@ -313,3 +313,19 @@ def test_routers_in_one_session_share_quota_and_track_record():
     from orchestrator.cli import _router
     a, b = _router(refresh=False), _router(refresh=False)
     assert a.quota is b.quota and a.outcomes is b.outcomes
+
+
+def test_stop_ends_a_headless_agent_and_what_it_started(monkeypatch, tmp_path):
+    import threading
+    import time as _t
+    from orchestrator import adapters
+    marker = tmp_path / "child-alive"
+    # the "agent" starts a child that would write a file after 3s, then waits
+    monkeypatch.setitem(adapters.BUILDERS, "codex", lambda *a: ["sh", "-c", f"(sleep 3; touch {marker}) & sleep 30"])
+    stop = threading.Event()
+    threading.Timer(0.5, stop.set).start()
+    t0 = _t.monotonic()
+    res = adapters.execute("t", "codex", "m", "p", tmp_path, stop=stop)
+    assert res.status == "failed" and res.error.startswith("cancelled") and _t.monotonic() - t0 < 5
+    _t.sleep(3.5)
+    assert not marker.exists()  # the child went down with it

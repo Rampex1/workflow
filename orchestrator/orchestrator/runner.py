@@ -114,7 +114,8 @@ def _files_note(node: TaskNode) -> str:
 
 
 class _Run:
-    def __init__(self, quota, workdir, run_dir, dry_run, timeout_s, panes, ui, router, review_mode):
+    def __init__(self, quota, workdir, run_dir, dry_run, timeout_s, panes, ui, router, review_mode, stop):
+        self.stop = stop
         self.quota, self.workdir, self.run_dir = quota, workdir, run_dir
         self.dry_run, self.timeout_s, self.panes, self.ui = dry_run, timeout_s, panes, ui
         self.router, self.review_mode = router, review_mode
@@ -132,7 +133,7 @@ class _Run:
                                          on_wait=lambda reason: self.ui.waiting(node.id, reason))
             else:
                 res = execute(node.id, r.cli, r.model, r.prompt_prefix + prompt, self.workdir, effort=r.effort,
-                              read_only=node.read_only, timeout_s=self.timeout_s, dry_run=self.dry_run)
+                              read_only=node.read_only, timeout_s=self.timeout_s, dry_run=self.dry_run, stop=self.stop)
                 if res.status == "success":
                     (self.run_dir / f"{node.id}.md").write_text(res.output)
             res.model_id = r.model_id
@@ -168,7 +169,7 @@ class _Run:
                 continue
             self.ui.reviewing(node.id, r)
             out = execute(f"{node.id}-review", r.cli, r.model, prompt, self.workdir, effort=r.effort,
-                          read_only=True, schema=REVIEW_SCHEMA, timeout_s=min(self.timeout_s, 900))
+                          read_only=True, schema=REVIEW_SCHEMA, timeout_s=min(self.timeout_s, 900), stop=self.stop)
             if out.status != "success":
                 if is_rate_limit_error(out.error):
                     self.quota.mark_exhausted(r.cli, out.error)
@@ -235,13 +236,13 @@ def run_plan(plan: TaskPlan, quota: QuotaStore, workdir: Path, run_dir: Path, *,
     if not ignore.exists():
         ignore.write_text("*\n")
     (run_dir / "plan.json").write_text(json.dumps(plan.to_dict(), indent=2))
-    run = _Run(quota, workdir, run_dir, dry_run, timeout_s,
-               RexPanes(plan.name, workdir, auto) if use_panes else None, ui, router, review_mode)
     if not dry_run:
         quota.refresh_live()
     before = quota.used()
     claims = claims or Claims()
     stop = stop or threading.Event()
+    run = _Run(quota, workdir, run_dir, dry_run, timeout_s,
+               RexPanes(plan.name, workdir, auto) if use_panes else None, ui, router, review_mode, stop)
     pending = {t.id: t for t in plan.tasks}
     results: dict[str, ExecutionResult] = {}
     running: dict = {}  # future -> task
