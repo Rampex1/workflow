@@ -95,6 +95,12 @@ class RexPanes:
             if block in self.live.get(cli, []):
                 self.live[cli].remove(block)
 
+    def close_all(self) -> None:
+        """Close every agent pane of this run (its tasks then end as cancelled)."""
+        for cli, blocks in list(self.live.items()):
+            for block in list(blocks):
+                self.close(cli, block)
+
     @staticmethod
     def alive(block: str) -> bool:
         return subprocess.run(["rex", "block", "inspect", block, "--json"], capture_output=True).returncode == 0

@@ -249,3 +249,61 @@ def test_failed_report_falls_back_and_is_recorded(monkeypatch, tmp_path):
     assert res["leaf"].status == "success" and res["leaf"].model_id == "codex-image"
     assert Router.outcomes.data == {"agy-image|image": {"n": 1, "sum": -1.0},
                                     "codex-image|image": {"n": 1, "sum": 0.3}}
+
+
+def _slow_execute(log, active, peak, lock, delay=0.1):
+    import time as _t
+    from orchestrator.models import ExecutionResult
+
+    def fake(task_id, cli, model, prompt, workdir, **kw):
+        with lock:
+            active.add(task_id); peak[0] = max(peak[0], len(active)); log.append(task_id)
+        _t.sleep(delay)
+        with lock:
+            active.discard(task_id)
+        return ExecutionResult(task_id, cli, model, "success", output=f"did {task_id}")
+    return fake
+
+
+def test_two_runs_at_once_share_file_claims(monkeypatch, tmp_path):
+    import threading
+    from orchestrator import runner
+    from orchestrator.models import Route, TaskPlan
+    log, active, peak, lock = [], set(), [0], threading.Lock()
+    monkeypatch.setattr(runner, "execute", _slow_execute(log, active, peak, lock))
+    q = QuotaStore(tmp_path / "q.json")
+    monkeypatch.setattr(q, "refresh_live", lambda *a, **k: None)
+    claims = runner.Claims()
+
+    def go(name, writes):
+        t = TaskNode(name, name, "coding", "low", "p", writes=writes, routes=[Route("codex", "m", "m", "low", 5)])
+        runner.run_plan(TaskPlan("g", name, "test", [t]), q, tmp_path, tmp_path / name, claims=claims)
+
+    threads = [threading.Thread(target=go, args=(n, ["cards.html"])) for n in ("game", "character")]
+    for th in threads: th.start()
+    for th in threads: th.join()
+    assert sorted(log) == ["character", "game"] and peak[0] == 1  # same file: one after the other
+    assert claims.held == {}
+
+
+def test_stop_skips_tasks_not_started(monkeypatch, tmp_path):
+    import threading
+    from orchestrator import runner
+    from orchestrator.models import Route, TaskPlan
+    log, active, peak, lock = [], set(), [0], threading.Lock()
+    stop = threading.Event()
+    fake = _slow_execute(log, active, peak, lock)
+
+    def stopping(*a, **k):
+        stop.set()  # you type `stop` while the first task runs
+        return fake(*a, **k)
+
+    monkeypatch.setattr(runner, "execute", stopping)
+    q = QuotaStore(tmp_path / "q.json")
+    monkeypatch.setattr(q, "refresh_live", lambda *a, **k: None)
+    r = [Route("codex", "m", "m", "low", 5)]
+    plan = TaskPlan("g", "n", "test", [TaskNode("rules", "r", "writing", "low", "p", writes=["RULES.md"], routes=r),
+                                       TaskNode("cards", "c", "coding", "low", "p", depends_on=["rules"],
+                                                writes=["cards.html"], routes=r)])
+    res = runner.run_plan(plan, q, tmp_path, tmp_path / "run", stop=stop)
+    assert log == ["rules"] and res["cards"].status == "skipped" and res["cards"].error == "stopped by you"

@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import json
 import re
+import threading
+import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
@@ -82,6 +84,26 @@ def overlaps(a: list[str], b: list[str]) -> bool:
             if not x or not y or x == y or x.startswith(y + "/") or y.startswith(x + "/"):
                 return True
     return False
+
+
+class Claims:
+    """Files that running tasks are writing, shared by every run in this process, so two goals
+    started side by side never have agents changing the same files at once."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.held: dict[object, list[str]] = {}
+
+    def take(self, key, writes: list[str]) -> bool:
+        with self._lock:
+            if any(overlaps(writes, w) for w in self.held.values()):
+                return False
+            self.held[key] = writes
+            return True
+
+    def release(self, key) -> None:
+        with self._lock:
+            self.held.pop(key, None)
 
 
 def _files_note(node: TaskNode) -> str:
@@ -201,7 +223,10 @@ class _Run:
 
 def run_plan(plan: TaskPlan, quota: QuotaStore, workdir: Path, run_dir: Path, *, dry_run=False,
              max_workers=4, timeout_s=3600.0, use_panes=False, auto=True, ui=None, router=None,
-             review_mode="auto") -> dict[str, ExecutionResult]:
+             review_mode="auto", claims: Claims | None = None, stop: threading.Event | None = None
+             ) -> dict[str, ExecutionResult]:
+    """Run every task of `plan`. `claims` is shared between runs going at once; setting `stop`
+    skips the tasks not started yet and closes the agents' panes."""
     from .ui import PlainLog
     ui = ui or PlainLog()
     waves(plan.tasks)  # validate
@@ -215,6 +240,8 @@ def run_plan(plan: TaskPlan, quota: QuotaStore, workdir: Path, run_dir: Path, *,
     if not dry_run:
         quota.refresh_live()
     before = quota.used()
+    claims = claims or Claims()
+    stop = stop or threading.Event()
     pending = {t.id: t for t in plan.tasks}
     results: dict[str, ExecutionResult] = {}
     running: dict = {}  # future -> task
@@ -222,6 +249,13 @@ def run_plan(plan: TaskPlan, quota: QuotaStore, workdir: Path, run_dir: Path, *,
     pool = ThreadPoolExecutor(max_workers=max_workers)
     try:
         while pending or running:
+            if stop.is_set():
+                for tid in list(pending):
+                    results[tid] = ExecutionResult(tid, "none", "none", "skipped", error="stopped by you")
+                    ui.finished(results[tid])
+                    del pending[tid]
+                if run.panes:
+                    run.panes.close_all()
             for tid, node in list(pending.items()):
                 if len(running) >= max_workers:
                     break
@@ -230,14 +264,18 @@ def run_plan(plan: TaskPlan, quota: QuotaStore, workdir: Path, run_dir: Path, *,
                     results[tid] = ExecutionResult(tid, "none", "none", "skipped", error="an upstream task failed")
                     ui.finished(results[tid])
                     del pending[tid]
-                elif all(deps) and not any(overlaps(node.writes, other.writes) for other in running.values()):
+                elif all(deps) and claims.take((id(plan), tid), node.writes):
                     running[pool.submit(run.run_node, node, results)] = node
                     del pending[tid]
             if not running:
-                continue  # everything left was just skipped
-            done, _ = wait(running, return_when=FIRST_COMPLETED)
+                if pending:
+                    time.sleep(1)  # another run holds the files these need
+                continue
+            # wake every few seconds too: another run may have freed files, or you may have said stop
+            done, _ = wait(running, timeout=2, return_when=FIRST_COMPLETED)
             for fut in done:
                 node = running.pop(fut)
+                claims.release((id(plan), node.id))
                 try:
                     res = fut.result()
                 except Exception as exc:  # a crashed worker fails its task, not the whole run

@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import json
+import os
+import subprocess
 import sys
+import threading
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -13,9 +18,15 @@ from .planner import build_plan
 from .quota import QuotaStore
 from .resume import follow_up_context, resume_context
 from . import trust
-from .ui import Dashboard, PlainLog, banner, console, rex_status, show_plan
+from rich.markdown import Markdown
+from rich.panel import Panel
+from rich.text import Text
+
+from .adapters import execute
+from .ui import (PHONE_AFTER_S, PROMPT, Board, Dashboard, PlainLog, banner, board_view, console, last_line, phone,
+                 prompt_active, rex_status, say, show_plan)
 from .router import Outcomes, TaskRouter, load_models
-from .runner import run_plan
+from .runner import Claims, run_plan
 
 ROOT = Path(__file__).resolve().parent.parent
 MODELS = ROOT / "config" / "models.json"
@@ -34,6 +45,9 @@ def _router(refresh: bool = True) -> TaskRouter:
 
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["board"] and len(argv) == 2:  # the live board pane the prompt opens above itself
+        board_view(Path(argv[1]))
+        return 0
     if not argv or argv[0] not in COMMANDS:
         argv = ["run", *argv]  # `orchestrate "goal"` is shorthand for `orchestrate run "goal"`
     ap = argparse.ArgumentParser(prog="orchestrate", description='In a project folder: orchestrate "goal", '
@@ -90,23 +104,35 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     workdir = a.workdir.resolve()
-    if a.cmd == "plan" or not sys.stdin.isatty():  # scripts and `plan` run once
-        return run_goal(a.goal or "", a, router, workdir)
-    if a.goal or a.plan_file:
+    if a.cmd == "plan" or not sys.stdin.isatty() or getattr(a, "dry_run", False):  # scripts, `plan`, dry runs: once
         try:
-            run_goal(a.goal or "", a, router, workdir)
+            return run_goal(a.goal or "", a, router, workdir)
         except KeyboardInterrupt:
             print(STOPPED)
-        a.plan_file = None  # later prompts are planned live
-    return prompt_loop(a, workdir)
+            return 130
+    return prompt_loop(a, workdir, first=a.goal or ("" if a.plan_file else None))
 
 
 STOPPED = ("\nStopped watching. Agents still running keep going in their panes; "
            "press Enter at the prompt to pick up their results.")
 
 
-def prompt_loop(a, workdir: Path) -> int:
-    """A prompt you stay in after each run. Enter = continue the last run."""
+ANSWER_PROMPT = """You answer the user's question about the work an orchestrator is doing in this project. Answer in a
+few sentences, plainly. Read files if you need to; don't change anything.
+
+## What is running or has run in this session
+{status}
+
+## Earlier work in this project
+{history}
+
+## Question
+{question}"""
+
+
+def prompt_loop(a, workdir: Path, first: str | None = None) -> int:
+    """A prompt that never waits on the work: each goal is planned and run in the background, so you
+    can add goals, ask questions or stop runs while agents work. In Rex a live board sits above it."""
     try:
         import readline  # arrow keys and history for input()
         hist = Path.home() / ".orchestrate_history"
@@ -115,27 +141,163 @@ def prompt_loop(a, workdir: Path) -> int:
     except (ImportError, OSError):
         readline = None
     from .resume import banner as last_run
+    router = _router()
+    board_pane, board_file = None, None
+    if in_rex() and not a.headless and os.environ.get("REX_BLOCK"):
+        board_file = STATE / f"board-{os.getpid()}.ansi"
+        board_file.parent.mkdir(parents=True, exist_ok=True)
+        out = subprocess.run(["rex", "split", "-b", os.environ["REX_BLOCK"], "--split", "above", "--label", "board",
+                              "--focus=false", "--json", "--", sys.argv[0], "board", str(board_file)],
+                             capture_output=True, text=True)
+        try:
+            board_pane = json.loads(out.stdout)["block_ids"][0]
+        except (ValueError, KeyError, IndexError):
+            board_file = None  # no pane: updates print above the prompt instead
+    board = Board(router.quota, router.usable, board_file, notify=not a.no_phone)
+    claims = Claims()
+    _offer_trust({c for c, ok in router.usable.items() if ok}, workdir)
     banner(last_run(workdir))
-    while True:
+    if first is not None:
+        _start(first, a, workdir, board, claims)
+        a.plan_file = None  # later goals are planned live
+    leaving = False
+    try:
+        while True:
+            board.report()
+            try:
+                prompt_active.set()
+                line = input(PROMPT).strip()
+                last_line[0] = line
+            except EOFError:
+                print()
+                break
+            except KeyboardInterrupt:
+                print()
+                continue
+            finally:
+                prompt_active.clear()
+            if readline and line:
+                readline.append_history_file(1, hist)
+            if line in ("exit", "quit", "q"):
+                busy = board.active()
+                if busy and not leaving:
+                    say(f"[yellow]{len(busy)} run(s) still going. Type exit again to leave anyway "
+                        "(agents keep working in their panes, but nobody records or reviews them).[/]")
+                    leaving = True
+                    continue
+                break
+            leaving = False
+            if line == "quota":
+                router.quota.refresh_live()
+                _print_quota(router)
+            elif line == "status":
+                console.print(board)
+            elif line.split()[:1] == ["stop"]:
+                _stop(line, board)
+            elif line.endswith("?"):
+                threading.Thread(target=_answer, args=(line, workdir, board), daemon=True).start()
+            else:
+                _start(line, a, workdir, board, claims)
+    finally:
+        if board_pane:
+            subprocess.run(["rex", "block", "close", board_pane], capture_output=True)
+        if board_file:
+            for f in (board_file, board_file.with_suffix(".size")):
+                f.unlink(missing_ok=True)
         rex_status("idle")
-        try:
-            line = console.input("\n[bold #d97757]›[/] ").strip()
-        except (EOFError, KeyboardInterrupt):
-            print()
-            break
-        if line in ("exit", "quit", "q"):
-            break
-        if readline and line:
-            readline.append_history_file(1, hist)
-        router = _router()  # fresh quota every turn
-        if line == "quota":
-            _print_quota(router)
-            continue
-        try:
-            run_goal(line, a, router, workdir)
-        except KeyboardInterrupt:
-            print(STOPPED)
     return 0
+
+
+def _start(goal: str, a, workdir: Path, board: Board, claims: Claims) -> None:
+    job = board.add(goal or (f"run the plan in {a.plan_file.name}" if a.plan_file else "continue the last run"))
+    say(f"[grey50]{job['n']} · planning:[/] {job['goal']}")
+    threading.Thread(target=_job, args=(job, goal, a.plan_file, a, workdir, board, claims), daemon=True).start()
+
+
+def _job(job: dict, goal: str, plan_file, a, workdir: Path, board: Board, claims: Claims) -> None:
+    """One goal in the background: plan it (knowing what else is running), then run it."""
+    n = job["n"]
+    try:
+        router = _router()
+        if plan_file and not goal:
+            goal, context = f"Run the plan in {plan_file.name}", ""
+        elif goal:
+            context = follow_up_context(workdir)
+        else:
+            goal, context = resume_context(workdir)
+        job["goal"] = goal
+        others = [j for j in board.active() if j is not job]
+        if others:
+            context += ("\n\n## Already running in this session (don't redo it; it may still be writing these files)\n"
+                        + board.summary())
+        plan = build_plan(goal, router, workdir, plan_file, a.planner, context)
+        if not plan.tasks:
+            job["state"] = "done"
+            return say(f"[green]{n} · nothing left to do.[/]")
+        if job["stop"].is_set():
+            job["state"] = "stopped"
+            return say(f"[grey50]{n} · stopped before it started.[/]")
+        blocked, _ = unrunnable(plan, router.quota)
+        say(Text.assemble((f"{n} · {plan.name}: ", "bold"), (f"{len(plan.tasks)} task(s) → ", "grey62"),
+                          ", ".join(f"{t.title} ({t.routes[0].model_id if t.routes else 'no model'})" for t in plan.tasks)))
+        if blocked:
+            say(f"[yellow]  ⚠ no model can do {', '.join(blocked)} right now; it will be skipped (see quota).[/]")
+        run_dir = _new_run_dir(workdir)
+        dash = Dashboard(plan, router.quota, router.usable, run_dir, notify=board.notify,
+                         board=board, title=f"{n} · {plan.name}")
+        job["dash"], job["state"] = dash, "running"
+        board.report()
+        run_plan(plan, router.quota, workdir, run_dir, max_workers=a.workers, timeout_s=a.timeout * 60,
+                 use_panes=in_rex() and not a.headless, auto=not a.ask, ui=dash, router=router,
+                 review_mode=a.review, claims=claims, stop=job["stop"])
+        failed, msg = dash.outcome()
+        job["state"] = "stopped" if job["stop"].is_set() else "failed" if failed else "done"
+        say(f"[{'yellow' if failed else 'green'}]{'⚠' if failed else '✓'} {n} · {msg}[/] [grey50]· {run_dir}[/]")
+        if board.notify and time.monotonic() - dash.t0 >= PHONE_AFTER_S:
+            phone(("⚠ " if failed else "✅ ") + msg)
+    except Exception as exc:  # a broken run is reported, never takes the prompt down
+        job["state"] = "failed"
+        say(f"[red]{n} · {type(exc).__name__}: {exc}[/]")
+    finally:
+        board.report()
+
+
+def _stop(line: str, board: Board) -> None:
+    """`stop` = the newest run still going; `stop 2` = run 2."""
+    arg = line.split()[1:]
+    busy = board.active()
+    job = next((j for j in busy if arg and str(j["n"]) == arg[0]), None) if arg else (busy[-1] if busy else None)
+    if not job:
+        return say("[grey50]Nothing to stop." + (f" Running: {', '.join(str(j['n']) for j in busy)}" if busy else "") + "[/]")
+    job["stop"].set()
+    say(f"[yellow]Stopping {job['n']}: closing its agents and skipping what hasn't started.[/]")
+
+
+def _answer(question: str, workdir: Path, board: Board) -> None:
+    """A question ("how's the rulebook going?"): one cheap read-only model call, answered above the prompt."""
+    router = _router(refresh=False)
+    route = next((r for r in router.route("research", "low") if router.quota.remaining(r.cli) > 0), None)
+    if route is None:
+        return say("[yellow]No model has quota to answer right now.[/]")
+    say(f"[grey50]asking {route.model_id}…[/]")
+    prompt = ANSWER_PROMPT.format(status=board.summary(), history=follow_up_context(workdir), question=question)
+    res = execute("question", route.cli, route.model, prompt, workdir, effort=route.effort, read_only=True,
+                  timeout_s=300)
+    if res.status != "success":
+        return say(f"[red]Couldn't answer: {res.error.splitlines()[0] if res.error else 'no reply'}[/]")
+    say(Panel(Markdown(res.output.strip()), title=f"[grey50]{question}[/]", title_align="left",
+              border_style="grey35", padding=(0, 1)))
+
+
+def _new_run_dir(workdir: Path) -> Path:
+    """A fresh .orchestrate/<time> folder; two runs started in the same second get -2, -3…"""
+    base = workdir / ".orchestrate" / datetime.now().strftime("%Y%m%d-%H%M%S")
+    run_dir, i = base, 1
+    while run_dir.exists():
+        i += 1
+        run_dir = base.with_name(f"{base.name}-{i}")
+    run_dir.mkdir(parents=True)
+    return run_dir
 
 
 def run_goal(goal: str, a, router: TaskRouter, workdir: Path) -> int:
@@ -166,10 +328,10 @@ def run_goal(goal: str, a, router: TaskRouter, workdir: Path) -> int:
         rex_status("blocked", f"{plan.name}: run this plan?", kind="question")
         if console.input("Run it? [bold][Y/n][/] ").strip().lower() not in ("", "y", "yes"):
             return 0
-    run_dir = workdir / ".orchestrate" / datetime.now().strftime("%Y%m%d-%H%M%S")
+    run_dir = _new_run_dir(workdir)
     panes = in_rex() and not a.headless
     if panes and not a.dry_run:
-        _offer_trust(plan, workdir)
+        _offer_trust({r.cli for t in plan.tasks for r in t.routes}, workdir)
     live = sys.stdout.isatty()
     with (Dashboard(plan, router.quota, router.usable, run_dir, notify=not getattr(a, "no_phone", False))
           if live else PlainLog()) as ui:
@@ -200,9 +362,9 @@ def _warn_unrunnable(plan, router: TaskRouter) -> None:
             console.print(f"[yellow]  {', '.join(title[t] for t in skipped)} would be skipped too, since they wait on it.[/]")
 
 
-def _offer_trust(plan, workdir: Path) -> None:
+def _offer_trust(clis: set[str], workdir: Path) -> None:
     """Ask once here instead of a trust prompt in every Codex/Antigravity pane."""
-    need = trust.untrusted({r.cli for t in plan.tasks for r in t.routes}, workdir)
+    need = trust.untrusted(clis, workdir)
     if not need:
         return
     names = " and ".join(trust.NAMES[c] for c in need)

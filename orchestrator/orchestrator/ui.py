@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import base64
+import io
+import os
 import sys
 import threading
 import time
@@ -119,8 +121,10 @@ def show_plan(plan: TaskPlan) -> None:
 
 
 def banner(text: str) -> None:
-    console.print(Panel(Text.from_markup(f"{text}\n[grey50]Type a goal · Enter to continue · "
-                                         "[bold]quota[/] · [bold]exit[/] · Ctrl-C stops watching a run[/]"),
+    console.print(Panel(Text.from_markup(
+        f"{text}\n[grey50]Type a goal and keep typing: each one runs in the background, side by side.\n"
+        "End with [bold]?[/] to ask about the work · Enter continues the last run · "
+        "[bold]status[/] · [bold]stop[/] \\[n] · [bold]quota[/] · [bold]exit[/][/]"),
                         title="[bold]orchestrate[/]", title_align="left", border_style="grey35", padding=(0, 2)))
 
 
@@ -185,15 +189,17 @@ def quota_bars(quota, usable: dict[str, bool]) -> Table:
 class Dashboard:
     """Live view of a run. The runner calls started/finished/note from worker threads."""
 
-    def __init__(self, plan: TaskPlan, quota, usable: dict[str, bool], run_dir, notify: bool = True) -> None:
+    def __init__(self, plan: TaskPlan, quota, usable: dict[str, bool], run_dir, notify: bool = True,
+                 board: "Board | None" = None, title: str = "") -> None:
         self.plan, self.quota, self.usable, self.run_dir, self.notify = plan, quota, usable, run_dir, notify
+        self.board, self.title = board, title or plan.name
         self.before = quota.used()
         self.rows = {t.id: {"status": "waiting", "route": None, "reviewer": None, "start": 0.0, "end": 0.0, "note": ""}
                      for t in plan.tasks}
         self.spinners = {t.id: Spinner("dots", style="cyan") for t in plan.tasks}
-        self.events: deque[Text] = deque(maxlen=5)
+        self.events: deque[Text] = board.events if board else deque(maxlen=5)
         self.t0 = time.monotonic()
-        self.live = Live(self, console=console, refresh_per_second=8, transient=False)
+        self.live = None if board else Live(self, console=console, refresh_per_second=8, transient=False)
 
     # runner callbacks
     def started(self, tid: str, route: Route) -> None:
@@ -213,7 +219,10 @@ class Dashboard:
         if reason:
             title = next(t.title for t in self.plan.tasks if t.id == tid)
             row.update(status="needs you", note=reason)
-            self.note(Text.assemble((tid, "bold"), (f" {reason}", "bold yellow"), (" · switch to its pane", "grey50")))
+            line = Text.assemble((tid, "bold"), (f" {reason}", "bold yellow"), (" · switch to its pane", "grey50"))
+            self.note(line)
+            if self.board:
+                say(Text.assemble(("? ", "bold yellow"), (f"{self.title}: ", "bold"), line))
             if self.notify:
                 phone(f"🙋 {self.plan.name}: \"{title}\" {reason}. Switch to its pane in Rex.")
         elif row["status"] == "needs you":
@@ -247,6 +256,8 @@ class Dashboard:
         self.events.append(line.append_text(text if isinstance(text, Text) else Text(text, style="grey62")))
 
     def _report(self) -> None:
+        if self.board:
+            return self.board.report()
         done = sum(r["status"] not in ("waiting", *ACTIVE) for r in self.rows.values())
         running = [tid for tid, r in self.rows.items() if r["status"] in ACTIVE]
         stuck = [tid for tid, r in self.rows.items() if r["status"] == "needs you"]
@@ -257,6 +268,10 @@ class Dashboard:
 
     # rendering
     def __rich__(self) -> Group:
+        log = Group(*self.events) if self.events else Text("")
+        return Group(self.panel(quota=True), log)
+
+    def panel(self, quota: bool = False) -> Panel:
         now = time.monotonic()
         done = sum(r["status"] == "done" for r in self.rows.values())
         ended = sum(r["status"] not in ("waiting", *ACTIVE) for r in self.rows.values())
@@ -299,11 +314,18 @@ class Dashboard:
                      Text(f"{ended}/{len(self.rows)} · {_clock(now - self.t0)}", style="bold"))
         bar = ProgressBar(total=len(self.rows), completed=ended, complete_style="green" if done == ended else "yellow",
                           finished_style="green")
-        body = Group(head, bar, Text(""), t, Text(""), quota_bars(self.quota, self.usable),
-                     spent_line(self.quota.spent_since(self.before)))
-        log = Group(*self.events) if self.events else Text("")
-        return Group(Panel(body, title=f"[bold]{self.plan.name}[/]", title_align="left", border_style="grey35",
-                           padding=(1, 2)), log)
+        parts = [head, bar, Text(""), t]
+        if quota:
+            parts += [Text(""), quota_bars(self.quota, self.usable), spent_line(self.quota.spent_since(self.before))]
+        return Panel(Group(*parts), title=f"[bold]{self.title}[/]", title_align="left", border_style="grey35",
+                     padding=(1, 2) if quota else (0, 1))
+
+    def outcome(self) -> tuple[list[str], str]:
+        """(tasks that didn't finish, one-line summary)."""
+        failed = [tid for tid, r in self.rows.items() if r["status"] in ("failed", "cancelled", "skipped")]
+        if failed:
+            return failed, f"{self.plan.name}: {len(failed)} of {len(self.rows)} task(s) did not finish"
+        return failed, f"{self.plan.name}: all {len(self.rows)} tasks done"
 
     def __enter__(self):
         self._report()
@@ -312,17 +334,13 @@ class Dashboard:
 
     def __exit__(self, *exc):
         self.live.__exit__(*exc)
-        failed = [tid for tid, r in self.rows.items() if r["status"] in ("failed", "cancelled", "skipped")]
+        failed, msg = self.outcome()
         console.print(spent_line(self.quota.spent_since(self.before)))
         console.print(f"[grey50]Reports: {self.run_dir}[/]")
         if exc[0] is KeyboardInterrupt:
             rex_status("idle")
-        elif failed:
-            msg = f"{self.plan.name}: {len(failed)} of {len(self.rows)} task(s) did not finish"
-            rex_status("error", msg)
         else:
-            msg = f"{self.plan.name}: all {len(self.rows)} tasks done"
-            rex_status("done", msg)
+            rex_status("error" if failed else "done", msg)
         if exc[0] is not KeyboardInterrupt and self.notify and time.monotonic() - self.t0 >= PHONE_AFTER_S:
             phone(("⚠ " if failed else "✅ ") + msg)
         return False
@@ -358,3 +376,143 @@ class PlainLog:
 
     def __exit__(self, *exc):
         return False
+
+
+# --- Several runs at once, with the prompt free -------------------------------------------------
+
+PROMPT = "\001\x1b[1;38;2;217;119;87m\002›\001\x1b[0m\002 "  # \001 \002: zero-width for readline
+_PROMPT_SEEN = PROMPT.replace("\001", "").replace("\002", "")
+_OUT = threading.Lock()
+prompt_active = threading.Event()  # set while input() waits, so say() can redraw the half-typed line
+last_line = [""]  # what you last submitted: libedit keeps returning it as the buffer until you type again
+
+
+def say(text) -> None:
+    """Print above the prompt from any thread, keeping what you've typed so far."""
+    with _OUT:
+        buf = ""
+        if prompt_active.is_set():
+            try:
+                import readline
+                buf = readline.get_line_buffer()
+                # ponytail: retyping exactly your last line won't be redrawn here (it's still in the buffer)
+                buf = "" if buf.strip() == last_line[0] else buf
+            except ImportError:
+                pass
+            sys.stdout.write("\r\x1b[K")
+        console.print(text)
+        if prompt_active.is_set():
+            sys.stdout.write(_PROMPT_SEEN + buf)
+        sys.stdout.flush()
+
+
+class Board:
+    """Every run going on in this session: rendered into a Rex pane above the prompt (path set),
+    printed by `status`, and summed up for the planner and for questions."""
+
+    KEEP_FINISHED = 2  # finished runs that stay on the board
+
+    def __init__(self, quota, usable: dict[str, bool], path: Path | None = None, notify: bool = True) -> None:
+        self.quota, self.usable, self.path, self.notify = quota, usable, path, notify
+        self.jobs: list[dict] = []  # {n, goal, state: planning|running|done|failed|stopped, dash, stop}
+        self.events: deque[Text] = deque(maxlen=6)
+        self.before = quota.used()
+        self.spin = Spinner("dots", style="cyan")
+        self._lock = threading.Lock()
+        if path:
+            threading.Thread(target=self._paint, daemon=True).start()
+
+    def add(self, goal: str) -> dict:
+        with self._lock:
+            job = {"n": len(self.jobs) + 1, "goal": goal, "state": "planning", "dash": None,
+                   "stop": threading.Event(), "t0": time.monotonic()}
+            self.jobs.append(job)
+        self.report()
+        return job
+
+    def active(self) -> list[dict]:
+        return [j for j in self.jobs if j["state"] in ("planning", "running")]
+
+    def note(self, text) -> None:
+        line = Text(time.strftime("%H:%M:%S "), style="grey42")
+        self.events.append(line.append_text(text if isinstance(text, Text) else Text(text, style="grey62")))
+
+    def report(self) -> None:
+        """One Rex status for the whole session: waiting on you > working > idle."""
+        dashes = [j["dash"] for j in self.active() if j["dash"]]
+        stuck = [(d, tid) for d in dashes for tid, r in d.rows.items() if r["status"] == "needs you"]
+        if stuck:
+            d, tid = stuck[0]
+            return rex_status("blocked", f"{d.plan.name}: {tid} {d.rows[tid]['note']}", kind="question")
+        if self.active():
+            names = ", ".join(j["dash"].plan.name if j["dash"] else "planning" for j in self.active())
+            return rex_status("working", f"{len(self.active())} running: {names}")
+        rex_status("idle")
+
+    def summary(self) -> str:
+        """Plain text of what's going on, for the planner and for answering questions."""
+        lines = []
+        for j in self.jobs:
+            d = j["dash"]
+            lines.append(f"Run {j['n']} ({j['state']}): {j['goal']}")
+            for t in d.plan.tasks if d else []:
+                r = d.rows[t.id]
+                files = "read-only" if t.read_only else ", ".join(t.writes)
+                lines.append(f"  - {t.id} [{r['status']}] {t.title} (writes {files}){': ' + r['note'] if r['note'] else ''}")
+        return "\n".join(lines) or "Nothing has run yet in this session."
+
+    def __rich__(self) -> Group:
+        shown = self.active() + [j for j in self.jobs if j not in self.active()][-self.KEEP_FINISHED:]
+        shown.sort(key=lambda j: j["n"])
+        parts = []
+        for j in shown:
+            if j["dash"]:
+                parts.append(j["dash"].panel())
+            else:
+                parts.append(Panel(Text.assemble(("planning ", "grey62"), (j["goal"], "bold")), border_style="grey35",
+                                   title=f"[bold]{j['n']} · planning[/]", title_align="left", padding=(0, 1),
+                                   subtitle=f"[grey50]{_clock(time.monotonic() - j['t0'])}[/]", subtitle_align="right"))
+        if not parts:
+            parts.append(Text("Nothing running. Type a goal below; you can add more while it works.", style="grey50"))
+        parts += [Text(""), quota_bars(self.quota, self.usable), spent_line(self.quota.spent_since(self.before))]
+        if self.events:
+            parts += [Text(""), *self.events]
+        return Group(*parts)
+
+    def _paint(self) -> None:
+        """Render to the file the board pane shows, a few times a second."""
+        size = self.path.with_suffix(".size")
+        while True:
+            try:
+                width = int(size.read_text().split()[0]) - 1  # a full-width line would wrap or lose its last cell
+            except (OSError, ValueError, IndexError):
+                width = 100
+            buf = io.StringIO()
+            Console(file=buf, width=width, force_terminal=True, color_system="truecolor").print(self)
+            try:
+                self.path.write_text(buf.getvalue())
+            except OSError:
+                pass
+            time.sleep(0.15)
+
+
+def board_view(path: Path) -> None:
+    """`orchestrate board FILE`: the pane above the prompt. Shows FILE, which the session keeps rendering."""
+    size = path.with_suffix(".size")
+    sys.stdout.write("\x1b[?25l")  # hide the cursor
+    last = None
+    try:
+        while True:
+            cols, rows = os.get_terminal_size()
+            size.write_text(f"{cols} {rows}")
+            text = path.read_text() if path.exists() else ""
+            frame = "\x1b[H" + "\x1b[K\n".join(text.splitlines()[:rows - 1]) + "\x1b[K\x1b[J"  # never scroll
+            if frame != last:  # (the session renders one column narrower than the pane, so no line wraps)
+                sys.stdout.write(frame)
+                sys.stdout.flush()
+                last = frame
+            time.sleep(0.1)
+    except (KeyboardInterrupt, OSError):
+        pass
+    finally:
+        sys.stdout.write("\x1b[?25h")
