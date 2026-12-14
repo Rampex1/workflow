@@ -1,17 +1,13 @@
 """Push-to-talk at the prompt: `v`, speak, Enter. ffmpeg records the mic, whisper.cpp (on this Mac, no
-cloud) turns it into text, which lands at the prompt for you to edit or send."""
+cloud) turns it into text, which goes in as if you'd typed it."""
 
 from __future__ import annotations
 
-import fcntl
 import os
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
-import termios
-import time
 from pathlib import Path
 
 MODEL = Path(os.environ.get("ORCHESTRATE_WHISPER_MODEL",
@@ -60,13 +56,3 @@ def transcribe(wav: Path) -> str:
         raise RuntimeError(out.stderr.strip()[-300:] or f"whisper-cli exited {out.returncode}")
     return " ".join(NOISE.sub("", out.stdout).split())
 
-
-def type_in(text: str, delay: float = 0.2) -> None:
-    """Put the words at the prompt as if typed, so you can edit them or press Enter. (The line editor
-    here, macOS's libedit, ignores readline's insert_text, so this types into the terminal itself.)"""
-    time.sleep(delay)  # let the next prompt come up first
-    try:
-        for ch in text.encode():
-            fcntl.ioctl(sys.stdin, termios.TIOCSTI, bytes([ch]))
-    except OSError:
-        print(f"\nHeard: {text}")

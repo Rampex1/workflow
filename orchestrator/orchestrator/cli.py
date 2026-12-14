@@ -181,6 +181,13 @@ def prompt_loop(a, workdir: Path, first: str | None = None) -> int:
                 continue
             finally:
                 prompt_active.clear()
+            if line in ("v", "voice"):  # speak instead of typing: what you said goes straight in
+                line = _talk()
+                if not line:
+                    continue
+                console.print(Text.assemble(("› ", "bold #d97757"), line))
+                if readline:
+                    readline.add_history(line)
             if readline and line:
                 readline.append_history_file(1, hist)
             if line in ("exit", "quit", "q"):
@@ -201,8 +208,6 @@ def prompt_loop(a, workdir: Path, first: str | None = None) -> int:
                 _stop(line, board)
             elif line.split()[:1] in (["good"], ["bad"]):
                 _rate(line, board, router)
-            elif line in ("v", "voice"):
-                _talk()
             elif line.endswith("?"):
                 threading.Thread(target=_answer, args=(line, workdir, board), daemon=True).start()
             else:
@@ -300,20 +305,22 @@ def _stop(line: str, board: Board) -> None:
     say(f"[yellow]Stopping {job['n']}: closing its agents and skipping what hasn't started.[/]")
 
 
-def _talk() -> None:
-    """`v`: speak, press Enter, and what you said waits at the prompt to edit or send."""
+def _talk() -> str:
+    """`v`: speak, press Enter; returns what you said ('' if nothing), to be handled like a typed line."""
     problem = voice.missing()
     if problem:
-        return say(f"[yellow]Push-to-talk {problem}[/]")
+        say(f"[yellow]Push-to-talk {problem}[/]")
+        return ""
     console.print("[bold red]●[/] listening… [grey50]press Enter when you're done · Ctrl-C cancels[/]")
     try:
         text = voice.listen(stopped=lambda: console.print("[grey50]transcribing…[/]"))
     except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
-        return say(f"[red]Couldn't record: {str(exc).splitlines()[-1] if str(exc) else exc!r}[/]\n[grey50]If macOS "
-                   "asked about the microphone, allow Rex in System Settings → Privacy & Security → Microphone.[/]")
+        say(f"[red]Couldn't record: {str(exc).splitlines()[-1] if str(exc) else exc!r}[/]\n[grey50]If macOS "
+            "asked about the microphone, allow Rex in System Settings → Privacy & Security → Microphone.[/]")
+        return ""
     if not text:
-        return say("[grey50]Didn't catch anything.[/]")
-    threading.Thread(target=voice.type_in, args=(text,), daemon=True).start()  # lands at the next prompt
+        say("[grey50]Didn't catch anything.[/]")
+    return text
 
 
 def _rate(line: str, board: Board, router: TaskRouter) -> None:

@@ -27,7 +27,7 @@ You get a prompt, `›`, with a live board in a pane above it. The prompt never 
 | a goal | plans it and starts it right away, side by side with what's running |
 | a question ending in `?` | a quick answer from a cheap model that sees what's running ("how's the script going?") |
 | Enter | continues the last run (or finds the next work) |
-| `v` | push-to-talk: speak, press Enter, and your words wait at the prompt to edit or send |
+| `v` | push-to-talk: speak, press Enter, and what you said goes in as if typed (a goal, a question, `stop`…) |
 | `status` | the board, printed here |
 | `stop` / `stop 2` | stops the newest run / run 2: closes its agents, skips what hasn't started |
 | `good` / `bad` [run] [task] | rates finished work (`bad 2 thumbnail`); routing learns from it |
@@ -36,7 +36,7 @@ You get a prompt, `›`, with a live board in a pane above it. The prompt never 
 
 Each tool gets its own tab, named after the plan ("YouTube Video (Codex)"), with one pane per agent; panes close as agents finish. A new goal is planned knowing what's already running: it won't redo that work, can wait for a running task it needs (say, the script before the thumbnail), and tasks from different runs never change the same files at once.
 
-**Voice.** Speak instead of typing: `v` records with your Mac's mic and [whisper.cpp](https://github.com/ggml-org/whisper.cpp) transcribes on this Mac, nothing goes to the cloud. One-time setup: `brew install whisper-cpp` and the model (`v` tells you the exact command if it's missing); macOS asks once to let Rex use the microphone. `ORCHESTRATE_MIC=1` picks another input (numbers from `ffmpeg -f avfoundation -list_devices true -i ""`). macOS Dictation (fn twice) works at the prompt too.
+**Voice.** Speak instead of typing: `v` records with your Mac's mic until you press Enter and [whisper.cpp](https://github.com/ggml-org/whisper.cpp) transcribes on this Mac, nothing goes to the cloud. One-time setup: `brew install whisper-cpp` and the model (`v` tells you the exact command if it's missing); macOS asks once to let Rex use the microphone. `ORCHESTRATE_MIC=1` picks another input (numbers from `ffmpeg -f avfoundation -list_devices true -i ""`). macOS Dictation (fn twice) works at the prompt too.
 
 **When an agent needs you** (a permission, a question, a login, or it stopped without finishing), its task shows `?` with what it asked, the orchestrator's tab turns to waiting in Rex's sidebar, and your phone gets a message through the [`/notify`](../claude/README.md#phone-notifications) Telegram bot (`--no-phone` to turn off). Runs of 5+ minutes also message when they end.
 
