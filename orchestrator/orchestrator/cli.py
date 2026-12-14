@@ -31,6 +31,7 @@ from .ui import (for_you, summary_line, PHONE_AFTER_S, PROMPT, Board, Dashboard,
 from .router import Outcomes, TaskRouter, load_models
 from .runner import Claims, run_plan
 
+BOARD_PCT = 40  # of the height, for the board above the prompt; it drops its event log first when short
 HEARTBEAT_S = 30  # how often a long planning step or answer says it's still going
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -175,6 +176,7 @@ def prompt_loop(a, workdir: Path, first: str | None = None) -> int:
         board_file = STATE / f"board-{os.getpid()}.ansi"
         board_file.parent.mkdir(parents=True, exist_ok=True)
         out = subprocess.run(["rex", "split", "-b", os.environ["REX_BLOCK"], "--split", "above", "--label", "board",
+                              "--ratio", str(BOARD_PCT),
                               "--focus=false", "--json", "--", sys.argv[0], "board", str(board_file)],
                              capture_output=True, text=True)
         try:
