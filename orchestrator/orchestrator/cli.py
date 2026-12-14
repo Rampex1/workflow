@@ -133,11 +133,12 @@ colleague would:
 - "reply": it needs only an answer: a question about the work or the project; "yes", "looks good" or
   "thanks" in reply to something that asks for no change; feedback or small talk with nothing to do.
   Put the answer in "reply": a few plain sentences. Read files if you need to; never change anything.
-  "goal" is "".
+  "goal" and "label" are "".
 - "plan": it asks for work on the project (a change, a fix, new content, a write-up), directly or by
   agreeing to something offered earlier ("yes, do that"). Put in "goal" the full request as one
   self-contained instruction that makes sense without this conversation (spell out what "it", "that" or
-  "yes" refers to). "reply" is "" or a one-line note.
+  "yes" refers to); only the agents read it. Put in "label" what the user sees instead: at most 8 words in
+  their terms ("Check the menus at each screen size"). "reply" is "" or a one-line note.
 If you can't tell, choose "reply" and ask one short question back.
 
 ## Conversation so far (oldest first)
@@ -152,9 +153,9 @@ If you can't tell, choose "reply" and ask one short question back.
 ## The user's message
 {line}"""
 
-TRIAGE_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["action", "reply", "goal"],
-                 "properties": {"action": {"type": "string", "enum": ["reply", "plan"]},
-                                "reply": {"type": "string"}, "goal": {"type": "string"}}}
+TRIAGE_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["action", "reply", "goal", "label"],
+                 "properties": {"action": {"type": "string", "enum": ["reply", "plan"]}, "reply": {"type": "string"},
+                                "goal": {"type": "string"}, "label": {"type": "string"}}}
 
 
 def prompt_loop(a, workdir: Path, first: str | None = None) -> int:
@@ -245,9 +246,9 @@ def prompt_loop(a, workdir: Path, first: str | None = None) -> int:
     return 0
 
 
-def _start(goal: str, a, workdir: Path, board: Board, claims: Claims) -> None:
-    job = board.add(goal or (f"run the plan in {a.plan_file.name}" if a.plan_file else "continue the last run"))
-    say(f"[grey50]{job['n']} · planning:[/] {job['goal']}")
+def _start(goal: str, a, workdir: Path, board: Board, claims: Claims, label: str = "") -> None:
+    job = board.add(goal or (f"run the plan in {a.plan_file.name}" if a.plan_file else "continue the last run"), label)
+    say(f"[grey50]{job['n']} · planning:[/] {escape(job['label'])}")
     threading.Thread(target=_job, args=(job, goal, a.plan_file, a, workdir, board, claims), daemon=True).start()
 
 
@@ -287,8 +288,6 @@ def _job(job: dict, goal: str, plan_file, a, workdir: Path, board: Board, claims
                           ", ".join(f"{t.title} ({t.routes[0].model_id if t.routes else 'no model'})" for t in plan.tasks)))
         board.said("Orchestrator", f"run {n} started: {plan.name}: " + "; ".join(t.title for t in plan.tasks)
                    + (f" (left for later: {plan.later})" if plan.later else ""))
-        if plan.later:
-            say(f"[grey50]  left for later: {escape(plan.later)} (Enter, once this is done, plans it)[/]")
         if blocked:
             say(f"[yellow]  ⚠ no model can do {', '.join(blocked)} right now; it will be skipped (see quota).[/]")
         run_dir = _new_run_dir(workdir)
@@ -422,6 +421,7 @@ def _triage(line: str, a, workdir: Path, board: Board, claims: Claims) -> None:
         m = re.search(r"\{.*\}", res.output, flags=re.DOTALL)
         out = json.loads(m.group(0) if m else res.output)
         action, reply, goal = out["action"], out.get("reply", "").strip(), out.get("goal", "").strip()
+        label = out.get("label", "").strip()
     except (ValueError, KeyError, TypeError) as exc:
         say(f"[grey50]› couldn't read it ({escape(str(exc))[:120]}); planning it as typed[/]")
         return _start(line, a, workdir, board, claims)
@@ -430,7 +430,7 @@ def _triage(line: str, a, workdir: Path, board: Board, claims: Claims) -> None:
         say(Panel(Markdown(reply), title=f"[grey50]{escape(line)}[/]", title_align="left",
                   border_style="grey35", padding=(0, 1)))
     if action == "plan":
-        _start(goal or line, a, workdir, board, claims)
+        _start(goal or line, a, workdir, board, claims, label=label if goal else "")
 
 
 @contextmanager

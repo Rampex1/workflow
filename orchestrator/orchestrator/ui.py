@@ -446,6 +446,7 @@ def say(text) -> None:
         sys.stdout.flush()
 
 
+LABEL_CHARS = 80  # a goal shown to you is cut to this; the planner still gets all of it
 CHAT_KEEP, CHAT_CHARS = 12, 1500  # the last exchanges the front desk sees, each cut to this length
 
 
@@ -470,9 +471,11 @@ class Board:
     def said(self, who: str, text: str) -> None:
         self.chat.append(f"{who}: {text[:CHAT_CHARS]}")
 
-    def add(self, goal: str) -> dict:
+    def add(self, goal: str, label: str = "") -> dict:
+        """goal: the full request the planner gets; label: the few words you see (the goal, cut short)."""
+        label = label or (goal if len(goal) <= LABEL_CHARS else goal[:LABEL_CHARS - 1].rstrip() + "…")
         with self._lock:
-            job = {"n": len(self.jobs) + 1, "goal": goal, "state": "planning", "dash": None,
+            job = {"n": len(self.jobs) + 1, "goal": goal, "label": label, "state": "planning", "dash": None,
                    "stop": threading.Event(), "t0": time.monotonic()}
             self.jobs.append(job)
         self.report()
@@ -516,7 +519,7 @@ class Board:
         sym, color = {"done": ("✓", "green"), "failed": ("⚠", "yellow")}.get(j["state"], ("■", "grey50"))
         d = j["dash"]
         if d is None:  # it never got past planning
-            what, extra = j["goal"], " · didn't start"
+            what, extra = j["label"], " · didn't start"
         else:
             used = tokens.short(tokens.count(d.used()))
             what, extra = d.outcome()[1], f" · {_clock(d.elapsed())}" + (f" · {used} tokens" if used else "")
@@ -531,7 +534,7 @@ class Board:
             if j["dash"]:
                 parts.append(j["dash"].panel())
             else:
-                parts.append(Panel(Text.assemble(("planning ", "grey62"), (j["goal"], "bold")), border_style="grey35",
+                parts.append(Panel(Text.assemble(("planning ", "grey62"), (j["label"], "bold")), border_style="grey35",
                                    title=f"[bold]{j['n']} · planning[/]", title_align="left", padding=(0, 1),
                                    subtitle=f"[grey50]{_clock(time.monotonic() - j['t0'])}[/]", subtitle_align="right"))
         if not parts:

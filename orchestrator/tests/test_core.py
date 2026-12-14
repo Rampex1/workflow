@@ -553,7 +553,7 @@ def test_a_reply_is_answered_and_only_real_work_is_planned(monkeypatch, tmp_path
     from orchestrator.ui import Board
     said, started, prompts = [], [], []
     monkeypatch.setattr(cli, "say", said.append)
-    monkeypatch.setattr(cli, "_start", lambda goal, *a: started.append(goal))
+    monkeypatch.setattr(cli, "_start", lambda goal, *a, label="": started.append((goal, label)))
     monkeypatch.setattr(cli, "follow_up_context", lambda w: "")
 
     class R:
@@ -562,7 +562,8 @@ def test_a_reply_is_answered_and_only_real_work_is_planned(monkeypatch, tmp_path
             return [Route("claude", "haiku", "claude-haiku-5-5", "low", 5)]
     monkeypatch.setattr(cli, "_router", lambda **k: R())
     replies = iter([{"action": "reply", "reply": "Great, nothing to change.", "goal": ""},
-                    {"action": "plan", "reply": "", "goal": "Add a confirm dialog before New game discards the save."}])
+                    {"action": "plan", "reply": "", "goal": "Add a confirm dialog before New game discards the save.",
+                     "label": "Confirm before New game"}])
 
     def fake_execute(task_id, cli_, model, prompt, workdir, **kw):
         prompts.append(prompt)
@@ -573,7 +574,7 @@ def test_a_reply_is_answered_and_only_real_work_is_planned(monkeypatch, tmp_path
     for line in ("yes looks good", "yes, do the confirm thing"):
         board.said("You", line)
         cli._triage(line, None, tmp_path, board, None)
-    assert started == ["Add a confirm dialog before New game discards the save."]  # only the second
+    assert started == [("Add a confirm dialog before New game discards the save.", "Confirm before New game")]
     assert "should New game ask" in prompts[1] and "You: yes looks good" in prompts[1]
     assert "Orchestrator: Great, nothing to change." in board.chat
 
