@@ -2,7 +2,7 @@
 name: onboarding
 description: Onboard the user onto a repository they don't know. Builds a short, cited onboarding doc with Archify diagrams of the area they'll work on, verifies the setup by running it, then quizzes them on it, tracking misses for later review. Use /onboarding [area] to build, /onboarding quiz to be quizzed.
 disable-model-invocation: true
-argument-hint: [area you'll work on] | quiz
+argument-hint: "[area you'll work on] | quiz"
 ---
 
 # /onboarding

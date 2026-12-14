@@ -13,6 +13,19 @@ for f in agents/*.md; do ln -sf "$PWD/$f" ~/.claude/agents/; done
 
 Start a new Claude Code session to pick them up. Rerun only when you add a new skill or subagent.
 
+### Share skills with Codex and Antigravity
+
+Both read `~/.agents/skills/<name>/SKILL.md`, and follow folder symlinks. `notify` stays Claude-only: it switches a Claude Code hook.
+
+```sh
+# from this folder
+mkdir -p ~/.agents/skills
+for d in design feature onboarding; do ln -sfn "$PWD/skills/$d" ~/.agents/skills/$d; done
+for d in archify graphify; do ln -sfn ~/.claude/skills/$d ~/.agents/skills/$d; done   # installed separately
+```
+
+Check with `/skills` in Antigravity or `$` in Codex. A skill whose frontmatter isn't valid YAML is skipped there without a word (Claude Code is more forgiving): quote values that start with `[`, like `argument-hint: "[area] | quiz"`.
+
 ## Phone notifications
 
 Per session and off by default. When on, a Telegram bot messages you "Claude finished: <project>" plus the tail of Claude's last message each time Claude finishes a task. While notifications are on, Claude ends a reply with `⏭ more to do` when work is left; then the message starts with ⏸ and has a **Continue** button: tap it (within an hour) and that session picks up again as if you'd typed "continue". The paused message also shows your plan usage (`Session 23% (resets 17:00) · Week 41%`) so you can decide whether to spend more. Otherwise it starts with ✅, with no button. To give a session any other prompt, reply to its message in Telegram (swipe left on it, type, send); the session picks up your reply as its next prompt and 👍 marks it received. Works on both kinds of message within an hour; only replies from your own chat count. In a long session, if Claude seems to have forgotten the marker, run `/notify on` again. Needs `jq`.
