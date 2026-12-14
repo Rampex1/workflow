@@ -576,3 +576,17 @@ def test_a_reply_is_answered_and_only_real_work_is_planned(monkeypatch, tmp_path
     assert started == ["Add a confirm dialog before New game discards the save."]  # only the second
     assert "should New game ask" in prompts[1] and "You: yes looks good" in prompts[1]
     assert "Orchestrator: Great, nothing to change." in board.chat
+
+
+def test_a_finished_run_says_what_it_needs_from_you_and_whats_next():
+    from orchestrator.cli import wrap_up
+    from orchestrator.models import ExecutionResult, TaskPlan
+    plan = TaskPlan("g", "Title check", "t", [TaskNode("title", "Review title screen", "review", "medium", "p")],
+                    later="Menu layout and keyboard focus.")
+    report = "No defects in the recorded frames.\n\nDetails…\n\n## For you\n1. Is the orbit smooth?\n2. Any black flash?\n"
+    text = wrap_up(plan, {"title": ExecutionResult("title", "claude", "sonnet", "success", output=report)})
+    assert "**Review title screen**: No defects in the recorded frames." in text
+    assert "1. Is the orbit smooth?" in text and "**Next:** Menu layout" in text and "looks good, next" in text
+    quiet = wrap_up(TaskPlan("g", "n", "t", plan.tasks), {"title": ExecutionResult(
+        "title", "claude", "sonnet", "success", output="Done.\n## For you\nNothing.")})
+    assert quiet == "- **Review title screen**: Done."

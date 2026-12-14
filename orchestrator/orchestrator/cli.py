@@ -26,7 +26,7 @@ from rich.panel import Panel
 from rich.text import Text
 
 from .adapters import execute
-from .ui import (PHONE_AFTER_S, PROMPT, Board, Dashboard, PlainLog, banner, board_view, console, last_line, phone,
+from .ui import (for_you, summary_line, PHONE_AFTER_S, PROMPT, Board, Dashboard, PlainLog, banner, board_view, console, last_line, phone,
                  prompt_active, rex_status, say, show_plan)
 from .router import Outcomes, TaskRouter, load_models
 from .runner import Claims, run_plan
@@ -302,11 +302,14 @@ def _job(job: dict, goal: str, plan_file, a, workdir: Path, board: Board, claims
         failed, msg = dash.outcome()
         job["state"] = "stopped" if job["stop"].is_set() else "failed" if failed else "done"
         used = tokens.short(tokens.count(dash.used()))
-        board.said("Orchestrator", f"run {n} ended: {msg}")
+        wrap = wrap_up(plan, job["results"])
+        board.said("Orchestrator", f"run {n} ended: {msg}\n{wrap}")
+        say(Panel(Markdown(wrap), title=f"[bold]{n} · {escape(plan.name)}[/]", title_align="left",
+                  border_style="yellow" if for_you_any(job["results"]) else "grey35", padding=(0, 1)))
         say(f"[{'yellow' if failed else 'green'}]{'⚠' if failed else '✓'} {n} · {msg}[/] [grey50]"
             f"{f'· {used} tokens ' if used else ''}· {run_dir} · rate it: good / bad {n}[/]")
         if board.notify and time.monotonic() - dash.t0 >= PHONE_AFTER_S:
-            phone(("⚠ " if failed else "✅ ") + msg)
+            phone(("⚠ " if failed else "✅ ") + msg + (" · it needs you to check something" if for_you_any(job["results"]) else ""))
     except Exception as exc:  # a broken run is reported, never takes the prompt down
         job["state"] = "failed"
         say(f"[red]{n} · {type(exc).__name__}: {exc}[/]")
@@ -315,6 +318,33 @@ def _job(job: dict, goal: str, plan_file, a, workdir: Path, board: Board, claims
             board.results.setdefault(f"{n}/{t.id}", ExecutionResult(t.id, "none", "none", "skipped",
                                                                     error="its run ended first"))
         board.report()
+
+
+def for_you_any(results: dict) -> bool:
+    return any(for_you(r.output) for r in results.values() if r.status == "success")
+
+
+def wrap_up(plan, results: dict) -> str:
+    """What a finished run tells you: each task's summary, what it needs you to check, and what's next."""
+    lines, asks = [], []
+    for t in plan.tasks:
+        r = results.get(t.id)
+        if r is None:
+            continue
+        if r.status == "success":
+            lines.append(f"- **{t.title}**: {summary_line(r.output)}")
+            if for_you(r.output):
+                asks.append((t.title, for_you(r.output)))
+        else:
+            lines.append(f"- **{t.title}**: didn't finish ({(r.error.splitlines() or [r.status])[0][:160]})")
+    out = "\n".join(lines)
+    for title, ask in asks:
+        out += f"\n\n**For you** ({title}):\n\n{ask}"
+    if plan.later:
+        out += f"\n\n**Next:** {plan.later}"
+    out += ("\n\nTell me how it went (\"looks good, next\", or what's wrong)." if asks
+            else "\n\nSay \"next\" or press Enter to go on." if plan.later else "")
+    return out
 
 
 def _known(ref: str, board: Board) -> bool:

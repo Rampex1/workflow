@@ -29,7 +29,7 @@ REPORT_INSTRUCTIONS = """
 You are one agent in a team run by an orchestrator. Do only the task above.{read_only}
 When you are completely finished, write a short report to {report}. Its first line is a one-sentence
 summary (no heading); then what you did, the files you created or changed, and anything the next agent
-needs to know. Write that file as your very last
+needs to know (including the "## For you" section asked for above). Write that file as your very last
 step: as soon as it appears, the orchestrator closes this session."""
 
 

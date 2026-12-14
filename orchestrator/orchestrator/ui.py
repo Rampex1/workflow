@@ -7,6 +7,7 @@ import io
 import os
 import sys
 import threading
+import re
 import time
 import urllib.parse
 import urllib.request
@@ -71,6 +72,13 @@ def summary_line(report: str) -> str:
         if line and not line.startswith("#"):
             return line
     return ""
+
+
+def for_you(report: str) -> str:
+    """The report's "## For you" section (what the user should check or decide), '' if none or "Nothing"."""
+    m = re.search(r"^#+\s*For you\s*:?\s*$(.*?)(?=^#+\s|\Z)", report, flags=re.MULTILINE | re.DOTALL | re.IGNORECASE)
+    text = m.group(1).strip() if m else ""
+    return "" if re.fullmatch(r"(?i)nothing\.?|none\.?|n/a", text) else text
 
 
 def who(cli: str, model: str, effort: str = "") -> Text:

@@ -56,7 +56,9 @@ already in the files: check what it did and carry on from there rather than star
 FAIL_NOTE = """
 
 If you could not do this task (a tool errored, something is missing), begin your report or reply with
-"FAILED:" and the reason, so the orchestrator can hand it to another model."""
+"FAILED:" and the reason, so the orchestrator can hand it to another model.
+End your report or reply with a section headed "## For you": what the user has to check, try or decide by
+hand before the next step, as a short numbered list, or "Nothing." if there is nothing."""
 
 FIX_NOTE = """
 
