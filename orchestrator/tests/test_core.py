@@ -545,3 +545,34 @@ def test_a_finished_run_shrinks_to_one_line_and_its_clock_stops(tmp_path):
     text = out.export_text()
     assert "✓ 1 · New game option: all 1 tasks done · 0s" in text and "⚠ 2 · broken goal · didn't start" in text
     assert "Menu" not in text  # no full panel for finished runs
+
+
+def test_a_reply_is_answered_and_only_real_work_is_planned(monkeypatch, tmp_path):
+    import orchestrator.cli as cli
+    from orchestrator.models import ExecutionResult, Route
+    from orchestrator.ui import Board
+    said, started, prompts = [], [], []
+    monkeypatch.setattr(cli, "say", said.append)
+    monkeypatch.setattr(cli, "_start", lambda goal, *a: started.append(goal))
+    monkeypatch.setattr(cli, "follow_up_context", lambda w: "")
+
+    class R:
+        quota = QuotaStore(tmp_path / "q.json")
+        def route(self, skill, complexity):
+            return [Route("claude", "haiku", "claude-haiku-5-5", "low", 5)]
+    monkeypatch.setattr(cli, "_router", lambda **k: R())
+    replies = iter([{"action": "reply", "reply": "Great, nothing to change.", "goal": ""},
+                    {"action": "plan", "reply": "", "goal": "Add a confirm dialog before New game discards the save."}])
+
+    def fake_execute(task_id, cli_, model, prompt, workdir, **kw):
+        prompts.append(prompt)
+        return ExecutionResult(task_id, cli_, model, "success", output=json.dumps(next(replies)))
+    monkeypatch.setattr(cli, "execute", fake_execute)
+    board = Board(R.quota, {})
+    board.said("Orchestrator", "run 1 ended: should New game ask before discarding the save?")
+    for line in ("yes looks good", "yes, do the confirm thing"):
+        board.said("You", line)
+        cli._triage(line, None, tmp_path, board, None)
+    assert started == ["Add a confirm dialog before New game discards the save."]  # only the second
+    assert "should New game ask" in prompts[1] and "You: yes looks good" in prompts[1]
+    assert "Orchestrator: Great, nothing to change." in board.chat

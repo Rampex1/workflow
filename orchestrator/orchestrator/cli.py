@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -126,8 +127,21 @@ STOPPED = ("\nStopped watching. Agents still running keep going in their panes; 
            "press Enter at the prompt to pick up their results.")
 
 
-ANSWER_PROMPT = """You answer the user's question about the work an orchestrator is doing in this project. Answer in a
-few sentences, plainly. Read files if you need to; don't change anything.
+TRIAGE_PROMPT = """You are the front desk of an orchestrator that runs AI agents on this project. The user just
+typed the message below. Read it in the context of the conversation and decide what it needs, the way a
+colleague would:
+- "reply": it needs only an answer: a question about the work or the project; "yes", "looks good" or
+  "thanks" in reply to something that asks for no change; feedback or small talk with nothing to do.
+  Put the answer in "reply": a few plain sentences. Read files if you need to; never change anything.
+  "goal" is "".
+- "plan": it asks for work on the project (a change, a fix, new content, a write-up), directly or by
+  agreeing to something offered earlier ("yes, do that"). Put in "goal" the full request as one
+  self-contained instruction that makes sense without this conversation (spell out what "it", "that" or
+  "yes" refers to). "reply" is "" or a one-line note.
+If you can't tell, choose "reply" and ask one short question back.
+
+## Conversation so far (oldest first)
+{chat}
 
 ## What is running or has run in this session
 {status}
@@ -135,8 +149,12 @@ few sentences, plainly. Read files if you need to; don't change anything.
 ## Earlier work in this project
 {history}
 
-## Question
-{question}"""
+## The user's message
+{line}"""
+
+TRIAGE_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["action", "reply", "goal"],
+                 "properties": {"action": {"type": "string", "enum": ["reply", "plan"]},
+                                "reply": {"type": "string"}, "goal": {"type": "string"}}}
 
 
 def prompt_loop(a, workdir: Path, first: str | None = None) -> int:
@@ -212,10 +230,11 @@ def prompt_loop(a, workdir: Path, first: str | None = None) -> int:
                 _stop(line, board)
             elif line.split()[:1] in (["good"], ["bad"]):
                 _rate(line, board, router)
-            elif "?" in line:  # "what happened? I think codex ran out." is a question too
-                threading.Thread(target=_answer, args=(line, workdir, board), daemon=True).start()
-            else:
-                _start(line, a, workdir, board, claims)
+            elif not line:
+                _start("", a, workdir, board, claims)  # Enter: continue the last run
+            else:  # a goal, a question, or a reply like "yes": a cheap model reads it in context first
+                board.said("You", line)
+                threading.Thread(target=_triage, args=(line, a, workdir, board, claims), daemon=True).start()
     finally:
         if board_pane:
             subprocess.run(["rex", "block", "close", board_pane], capture_output=True)
@@ -258,6 +277,7 @@ def _job(job: dict, goal: str, plan_file, a, workdir: Path, board: Board, claims
                 say(f"[grey50]{n} · {t.id}: ignoring unknown {', '.join(bad)}[/]")
         if not plan.tasks:
             job["state"] = "done"
+            board.said("Orchestrator", f"run {n}: nothing left to do for: {goal}")
             return say(f"[green]{n} · nothing left to do.[/]")
         if job["stop"].is_set():
             job["state"] = "stopped"
@@ -265,6 +285,8 @@ def _job(job: dict, goal: str, plan_file, a, workdir: Path, board: Board, claims
         blocked, _ = unrunnable(plan, router.quota)
         say(Text.assemble((f"{n} · {plan.name}: ", "bold"), (f"{len(plan.tasks)} task(s) → ", "grey62"),
                           ", ".join(f"{t.title} ({t.routes[0].model_id if t.routes else 'no model'})" for t in plan.tasks)))
+        board.said("Orchestrator", f"run {n} started: {plan.name}: " + "; ".join(t.title for t in plan.tasks)
+                   + (f" (left for later: {plan.later})" if plan.later else ""))
         if plan.later:
             say(f"[grey50]  left for later: {escape(plan.later)} (Enter, once this is done, plans it)[/]")
         if blocked:
@@ -280,6 +302,7 @@ def _job(job: dict, goal: str, plan_file, a, workdir: Path, board: Board, claims
         failed, msg = dash.outcome()
         job["state"] = "stopped" if job["stop"].is_set() else "failed" if failed else "done"
         used = tokens.short(tokens.count(dash.used()))
+        board.said("Orchestrator", f"run {n} ended: {msg}")
         say(f"[{'yellow' if failed else 'green'}]{'⚠' if failed else '✓'} {n} · {msg}[/] [grey50]"
             f"{f'· {used} tokens ' if used else ''}· {run_dir} · rate it: good / bad {n}[/]")
         if board.notify and time.monotonic() - dash.t0 >= PHONE_AFTER_S:
@@ -348,21 +371,36 @@ def _rate(line: str, board: Board, router: TaskRouter) -> None:
         + ", ".join(f"{r.task_id} ({r.model_id})" for r in rated) + ". Routing takes it into account.[/]")
 
 
-def _answer(question: str, workdir: Path, board: Board) -> None:
-    """A question ("how's the rulebook going?"): one cheap read-only model call, answered above the prompt."""
+def _triage(line: str, a, workdir: Path, board: Board, claims: Claims) -> None:
+    """Answer it, or turn it into a goal and plan that: a cheap read-only model decides, knowing the
+    conversation, what's running and the last run's reports."""
     router = _router(refresh=False)
     route = next((r for r in router.route("research", "low") if router.quota.remaining(r.cli) > 0), None)
-    if route is None:
-        return say("[yellow]No model has quota to answer right now.[/]")
-    prompt = ANSWER_PROMPT.format(status=board.summary(), history=follow_up_context(workdir), question=question)
-    with _heartbeat("?") as step:
-        step(f"asking {route.model_id}")
-        res = execute("question", route.cli, route.model, prompt, workdir, effort=route.effort, read_only=True,
-                      timeout_s=300)
-    if res.status != "success":
-        return say(f"[red]Couldn't answer: {res.error.splitlines()[0] if res.error else 'no reply'}[/]")
-    say(Panel(Markdown(res.output.strip()), title=f"[grey50]{question}[/]", title_align="left",
-              border_style="grey35", padding=(0, 1)))
+    if route is None:  # nothing cheap left to read it: questions wait, anything else is planned
+        if "?" in line:
+            return say("[yellow]No model has quota to answer right now.[/]")
+        return _start(line, a, workdir, board, claims)
+    prompt = TRIAGE_PROMPT.format(chat="\n".join(board.chat) or "(nothing yet)", status=board.summary(),
+                                  history=follow_up_context(workdir), line=line)
+    with _heartbeat("›") as step:
+        step(f"reading it with {route.model_id}")
+        res = execute("triage", route.cli, route.model, prompt, workdir, effort=route.effort, read_only=True,
+                      schema=TRIAGE_SCHEMA, timeout_s=300)
+    try:
+        if res.status != "success":
+            raise ValueError(res.error.splitlines()[0] if res.error else "no reply")
+        m = re.search(r"\{.*\}", res.output, flags=re.DOTALL)
+        out = json.loads(m.group(0) if m else res.output)
+        action, reply, goal = out["action"], out.get("reply", "").strip(), out.get("goal", "").strip()
+    except (ValueError, KeyError, TypeError) as exc:
+        say(f"[grey50]› couldn't read it ({escape(str(exc))[:120]}); planning it as typed[/]")
+        return _start(line, a, workdir, board, claims)
+    if reply:
+        board.said("Orchestrator", reply)
+        say(Panel(Markdown(reply), title=f"[grey50]{escape(line)}[/]", title_align="left",
+                  border_style="grey35", padding=(0, 1)))
+    if action == "plan":
+        _start(goal or line, a, workdir, board, claims)
 
 
 @contextmanager

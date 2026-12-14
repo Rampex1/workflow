@@ -24,8 +24,7 @@ You get a prompt, `›`, with a live board in a pane above it. The prompt never 
 
 | At the prompt | Does |
 |---|---|
-| a goal | plans it and starts it right away, side by side with what's running |
-| anything with a `?` in it | a quick answer from a cheap model that sees what's running ("how's the script going?") |
+| anything in plain words | a cheap model reads it in context (what's running, the last run's reports, your last few exchanges) and either answers ("how's the script going?", "yes, looks good") or turns it into a goal and plans it, side by side with what's running ("yes, add that" becomes the full request) |
 | Enter | continues the last run (or finds the next work) |
 | `v` | push-to-talk: speak, press Enter, and what you said goes in as if typed (a goal, a question, `stop`…) |
 | `status` | the board, printed here |

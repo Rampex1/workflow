@@ -124,7 +124,7 @@ def show_plan(plan: TaskPlan) -> None:
 def banner(text: str) -> None:
     console.print(Panel(Text.from_markup(
         f"{text}\n[grey50]Type a goal and keep typing: each one runs in the background, side by side.\n"
-        "[bold]v[/] to talk · end with [bold]?[/] to ask about the work · Enter continues the last run · [bold]status[/] · "
+        "[bold]v[/] to talk · ask, answer or ask for work in plain words · Enter continues the last run · [bold]status[/] · "
         "[bold]stop[/] \\[n] · [bold]good[/]/[bold]bad[/] \\[n] \\[task] · [bold]quota[/] · [bold]exit[/][/]"),
                         title="[bold]orchestrate[/]", title_align="left", border_style="grey35", padding=(0, 2)))
 
@@ -438,6 +438,9 @@ def say(text) -> None:
         sys.stdout.flush()
 
 
+CHAT_KEEP, CHAT_CHARS = 12, 1500  # the last exchanges the front desk sees, each cut to this length
+
+
 class Board:
     """Every run going on in this session: rendered into a Rex pane above the prompt (path set),
     printed by `status`, and summed up for the planner and for questions."""
@@ -449,11 +452,15 @@ class Board:
         self.jobs: list[dict] = []  # {n, goal, state: planning|running|done|failed|stopped, dash, stop}
         self.results: dict = {}  # "1/rules" -> ExecutionResult, as each run's tasks finish
         self.events: deque[Text] = deque(maxlen=6)
+        self.chat: deque[str] = deque(maxlen=CHAT_KEEP)  # "You: yes", "Orchestrator: …", for reading replies
         self.before = quota.used()
         self.spin = Spinner("dots", style="cyan")
         self._lock = threading.Lock()
         if path:
             threading.Thread(target=self._paint, daemon=True).start()
+
+    def said(self, who: str, text: str) -> None:
+        self.chat.append(f"{who}: {text[:CHAT_CHARS]}")
 
     def add(self, goal: str) -> dict:
         with self._lock:
