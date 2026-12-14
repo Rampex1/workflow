@@ -17,6 +17,8 @@ from .quota import is_rate_limit_error
 
 TAB_NAMES = {"claude": "Claude", "codex": "Codex", "agy": "Antigravity", "gemini": "Gemini"}
 POLL_S = 3.0
+STOP_GRACE_S = 30.0  # an agent idle this long without its report has probably asked you something
+WAIT_REASON = {"permission": "wants permission", "question": "has a question", "auth": "needs you to log in"}
 CANCELLED = "cancelled"  # you closed the pane: stop this task, don't retry it on another model
 LIMIT_TAIL_LINES = 12  # only the bottom of the screen, so code that mentions "rate limit" doesn't trip it
 
@@ -77,8 +79,9 @@ class RexPanes:
     def open(self, cli: str, label: str, argv: list[str]) -> str:
         with self.lock:
             blocks = self.live.setdefault(cli, [])
-            if blocks:
-                res = _rex("split", "-b", blocks[-1], "--label", label, "--focus=false", "-c", str(self.workdir), "--", *argv)
+            if blocks:  # stack top to bottom, halving the tallest pane so they stay close to even
+                res = _rex("split", "-b", max(blocks, key=self.rows), "--split", "below", "--label", label,
+                           "--focus=false", "-c", str(self.workdir), "--", *argv)
             else:
                 res = _rex("window", "new", f"{self.title} ({TAB_NAMES.get(cli, cli)})", "--focus=false",
                            "-c", str(self.workdir), "--", *argv)
@@ -101,8 +104,30 @@ class RexPanes:
         out = subprocess.run(["rex", "capture", "-b", block, "--trim"], capture_output=True, text=True).stdout
         return "\n".join(out.splitlines()[-LIMIT_TAIL_LINES:])
 
+    @staticmethod
+    def rows(block: str) -> int:
+        out = subprocess.run(["rex", "do", "com.superlogical.terminal.size", "-b", block, "--json"],
+                             capture_output=True, text=True)
+        try:
+            return json.loads(out.stdout)["rows"]
+        except (ValueError, KeyError):
+            return 0
+
+    @staticmethod
+    def state(block: str) -> dict:
+        """What the agent reports to Rex (OSC 7501): working, blocked (+ kind), done or idle."""
+        out = subprocess.run(["rex", "do", "com.superlogical.terminal.program_status", "-b", block, "--json"],
+                             capture_output=True, text=True)
+        try:
+            records = json.loads(out.stdout)["records"]
+        except (ValueError, KeyError):
+            return {}
+        return records[0] if records else {}
+
     def execute(self, task_id: str, cli: str, model: str, effort: str, prompt: str, read_only: bool,
-                report: Path, timeout_s: float) -> ExecutionResult:
+                report: Path, timeout_s: float, on_wait=None) -> ExecutionResult:
+        """Run one agent in a pane until it writes its report. on_wait(reason) fires when it starts
+        waiting for you, and on_wait(None) when it gets going again."""
         report.unlink(missing_ok=True)
         note = " Do not change any project files; only read, then write the report." if read_only else ""
         full = prompt + REPORT_INSTRUCTIONS.format(read_only=note, report=report)
@@ -117,6 +142,7 @@ class RexPanes:
             return ExecutionResult(task_id, cli, model, status, output=output, error=error,
                                    duration_s=round(time.monotonic() - start, 1), command=argv)
 
+        worked, stopped_at, waiting = False, None, None
         while time.monotonic() - start < timeout_s:
             time.sleep(POLL_S)
             if report.exists() and report.stat().st_size:
@@ -130,4 +156,18 @@ class RexPanes:
             if is_rate_limit_error(screen):
                 self.close(cli, block)
                 return result("failed", error=f"usage limit shown in pane: {screen[-300:]}")
+            st = self.state(block)
+            now, reason = time.monotonic(), None
+            if st.get("state") == "blocked":
+                reason = WAIT_REASON.get(st.get("kind"), "is waiting for you") + (f": {st['msg']}" if st.get("msg") else "")
+            elif st.get("state") in ("done", "idle") and worked:
+                stopped_at = stopped_at or now
+                if now - stopped_at >= STOP_GRACE_S:
+                    reason = "stopped without finishing; it may be asking you something"
+            else:
+                worked, stopped_at = worked or st.get("state") == "working", None
+            if reason != waiting:
+                waiting = reason
+                if on_wait:
+                    on_wait(reason)
         return result("failed", error=f"timed out after {timeout_s:.0f}s; pane left open for you to check")

@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import base64
 import sys
+import threading
 import time
+import urllib.parse
+import urllib.request
 from collections import deque
+from pathlib import Path
 
 from rich.console import Console, Group
 from rich.live import Live
@@ -30,8 +34,25 @@ CLI = {  # display name, color (each vendor's brand-ish hue)
 DIFFICULTY = {"low": "green", "medium": "yellow", "high": "dark_orange", "critical": "red"}
 ICON = {"waiting": ("○", "grey50"), "done": ("✓", "green"), "failed": ("✗", "red"),
         "skipped": ("–", "grey50"), "cancelled": ("■", "yellow"), "dry_run": ("·", "cyan"),
-        "issues": ("⚠", "yellow")}
-ACTIVE = ("running", "reviewing")
+        "issues": ("⚠", "yellow"), "needs you": ("?", "bold yellow")}
+ACTIVE = ("running", "reviewing", "needs you")
+TELEGRAM_ENV = Path.home() / ".claude" / "telegram.env"  # the /notify skill's bot
+PHONE_AFTER_S = 300  # message the end of a run only if it ran this long (you've probably walked away)
+
+
+def phone(text: str) -> None:
+    """Message your phone through the /notify Telegram bot, in the background. Silent if it isn't set up."""
+    def send():
+        try:
+            cfg = {}
+            for line in TELEGRAM_ENV.read_text().splitlines():
+                key, _, val = line.removeprefix("export ").partition("=")
+                cfg[key.strip()] = val.strip().strip("'\"")
+            data = urllib.parse.urlencode({"chat_id": cfg["TELEGRAM_CHAT_ID"], "text": text}).encode()
+            urllib.request.urlopen(f"https://api.telegram.org/bot{cfg['TELEGRAM_TOKEN']}/sendMessage", data, timeout=10)
+        except (OSError, KeyError, ValueError):
+            pass
+    threading.Thread(target=send, daemon=True).start()
 
 
 def short_model(model: str) -> str:
@@ -138,6 +159,17 @@ def _bar(left: float) -> Text:
     return Text("█" * filled, style=color).append("░" * (10 - filled), style="grey30").append(f" {left:3.0f}%", style="grey62")
 
 
+def spent_line(spent: dict[str, dict[str, float]]) -> Text:
+    """'this run used  Claude 3% of session · 1% of week   Codex …' (blank if nothing yet)."""
+    if not spent:
+        return Text("")
+    line = Text("this run used  ", style="grey50")
+    for cli, windows in spent.items():
+        line.append(CLI[cli][0], style=CLI[cli][1]).append(" " + " · ".join(
+            f"{v:g}% of {'session' if k == 'session' else 'week'}" for k, v in windows.items() if v) + "   ", style="grey62")
+    return line
+
+
 def quota_bars(quota, usable: dict[str, bool]) -> Table:
     t = Table.grid(padding=(0, 1))
     row = []
@@ -153,8 +185,9 @@ def quota_bars(quota, usable: dict[str, bool]) -> Table:
 class Dashboard:
     """Live view of a run. The runner calls started/finished/note from worker threads."""
 
-    def __init__(self, plan: TaskPlan, quota, usable: dict[str, bool], run_dir) -> None:
-        self.plan, self.quota, self.usable, self.run_dir = plan, quota, usable, run_dir
+    def __init__(self, plan: TaskPlan, quota, usable: dict[str, bool], run_dir, notify: bool = True) -> None:
+        self.plan, self.quota, self.usable, self.run_dir, self.notify = plan, quota, usable, run_dir, notify
+        self.before = quota.used()
         self.rows = {t.id: {"status": "waiting", "route": None, "reviewer": None, "start": 0.0, "end": 0.0, "note": ""}
                      for t in plan.tasks}
         self.spinners = {t.id: Spinner("dots", style="cyan") for t in plan.tasks}
@@ -173,6 +206,19 @@ class Dashboard:
     def reviewing(self, tid: str, route: Route) -> None:
         self.rows[tid].update(status="reviewing", reviewer=route)
         self.note(Text.assemble(("reviewing ", "grey50"), (tid, "bold"), " on ", who(route.cli, route.model)))
+        self._report()
+
+    def waiting(self, tid: str, reason: str | None) -> None:
+        row = self.rows[tid]
+        if reason:
+            title = next(t.title for t in self.plan.tasks if t.id == tid)
+            row.update(status="needs you", note=reason)
+            self.note(Text.assemble((tid, "bold"), (f" {reason}", "bold yellow"), (" · switch to its pane", "grey50")))
+            if self.notify:
+                phone(f"🙋 {self.plan.name}: \"{title}\" {reason}. Switch to its pane in Rex.")
+        elif row["status"] == "needs you":
+            row.update(status="running", note="")
+            self.note(Text.assemble((tid, "bold"), (" is working again", "grey50")))
         self._report()
 
     def reviewed(self, tid: str, review: str) -> None:
@@ -203,6 +249,9 @@ class Dashboard:
     def _report(self) -> None:
         done = sum(r["status"] not in ("waiting", *ACTIVE) for r in self.rows.values())
         running = [tid for tid, r in self.rows.items() if r["status"] in ACTIVE]
+        stuck = [tid for tid, r in self.rows.items() if r["status"] == "needs you"]
+        if stuck:
+            return rex_status("blocked", f"{self.plan.name}: {', '.join(stuck)} {self.rows[stuck[0]]['note']}", kind="question")
         rex_status("working", f"{self.plan.name}: {done}/{len(self.rows)} done" + (f", running {', '.join(running)}" if running else ""),
                    progress=round(100 * done / len(self.rows)))
 
@@ -223,7 +272,10 @@ class Dashboard:
             if r["status"] in ACTIVE:
                 icon = self.spinners[task.id]
                 timer = _clock(now - r["start"])
-                if r["status"] == "reviewing":
+                if r["status"] == "needs you":
+                    icon = Text("?", style="bold yellow")
+                    note = Text(r["note"], style="bold yellow")
+                elif r["status"] == "reviewing":
                     note = Text("reviewing on ", style="grey50").append_text(who(r["reviewer"].cli, r["reviewer"].model))
                 else:
                     note = Text(f"in the {CLI[route.cli][0]} tab", style="grey50")
@@ -247,7 +299,8 @@ class Dashboard:
                      Text(f"{ended}/{len(self.rows)} · {_clock(now - self.t0)}", style="bold"))
         bar = ProgressBar(total=len(self.rows), completed=ended, complete_style="green" if done == ended else "yellow",
                           finished_style="green")
-        body = Group(head, bar, Text(""), t, Text(""), quota_bars(self.quota, self.usable))
+        body = Group(head, bar, Text(""), t, Text(""), quota_bars(self.quota, self.usable),
+                     spent_line(self.quota.spent_since(self.before)))
         log = Group(*self.events) if self.events else Text("")
         return Group(Panel(body, title=f"[bold]{self.plan.name}[/]", title_align="left", border_style="grey35",
                            padding=(1, 2)), log)
@@ -260,13 +313,18 @@ class Dashboard:
     def __exit__(self, *exc):
         self.live.__exit__(*exc)
         failed = [tid for tid, r in self.rows.items() if r["status"] in ("failed", "cancelled", "skipped")]
+        console.print(spent_line(self.quota.spent_since(self.before)))
+        console.print(f"[grey50]Reports: {self.run_dir}[/]")
         if exc[0] is KeyboardInterrupt:
             rex_status("idle")
         elif failed:
-            rex_status("error", f"{self.plan.name}: {len(failed)} task(s) did not finish")
+            msg = f"{self.plan.name}: {len(failed)} of {len(self.rows)} task(s) did not finish"
+            rex_status("error", msg)
         else:
-            rex_status("done", f"{self.plan.name}: all {len(self.rows)} tasks done")
-        console.print(f"[grey50]Reports: {self.run_dir}[/]")
+            msg = f"{self.plan.name}: all {len(self.rows)} tasks done"
+            rex_status("done", msg)
+        if exc[0] is not KeyboardInterrupt and self.notify and time.monotonic() - self.t0 >= PHONE_AFTER_S:
+            phone(("⚠ " if failed else "✅ ") + msg)
         return False
 
 
@@ -285,6 +343,9 @@ class PlainLog:
 
     def note(self, text):
         print(f"{time.strftime('%H:%M:%S')} {text}", flush=True)
+
+    def waiting(self, tid, reason):
+        print(f"{time.strftime('%H:%M:%S')} {tid} {reason or 'is working again'}", flush=True)
 
     def reviewing(self, tid, route):
         print(f"{time.strftime('%H:%M:%S')} reviewing {tid} on {route.cli}/{route.model}", flush=True)

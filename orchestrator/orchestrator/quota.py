@@ -146,6 +146,22 @@ class QuotaStore:
             return 100.0, "", 0.0  # an error block that has expired: assume reset
         return float(q.get("remaining_pct", 100.0)), q.get("note", "unknown"), 0.0
 
+    def used(self) -> dict[str, dict[str, float]]:
+        """Snapshot: {cli: {"session"|"weekly": % used}} from the live readers."""
+        return {cli: {w["kind"]: float(w["used"]) for w in q["windows"]}
+                for cli, q in self.data.items() if q.get("windows")}
+
+    def spent_since(self, before: dict[str, dict[str, float]]) -> dict[str, dict[str, float]]:
+        """Quota % each tool used since `before`. A window that reset in between counts from zero.
+        It includes anything you ran by hand meanwhile: the tools only report totals."""
+        out = {}
+        for cli, now in self.used().items():
+            delta = {k: round(v - before.get(cli, {}).get(k, 0.0) if v >= before.get(cli, {}).get(k, 0.0) else v, 1)
+                     for k, v in now.items()}
+            if any(delta.values()):
+                out[cli] = delta
+        return out
+
     def remaining(self, cli: str, now: float | None = None) -> float:
         return self.status(cli, now)[0]
 

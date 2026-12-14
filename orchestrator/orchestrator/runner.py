@@ -101,7 +101,8 @@ class _Run:
             self.ui.started(node.id, r)
             if self.panes and not self.dry_run:
                 res = self.panes.execute(node.id, r.cli, r.model, r.effort, r.prompt_prefix + prompt, node.read_only,
-                                         self.run_dir / f"{node.id}.md", self.timeout_s)
+                                         self.run_dir / f"{node.id}.md", self.timeout_s,
+                                         on_wait=lambda reason: self.ui.waiting(node.id, reason))
             else:
                 res = execute(node.id, r.cli, r.model, r.prompt_prefix + prompt, self.workdir, effort=r.effort,
                               read_only=node.read_only, timeout_s=self.timeout_s, dry_run=self.dry_run)
@@ -189,6 +190,9 @@ def run_plan(plan: TaskPlan, quota: QuotaStore, workdir: Path, run_dir: Path, *,
     (run_dir / "plan.json").write_text(json.dumps(plan.to_dict(), indent=2))
     run = _Run(quota, workdir, run_dir, dry_run, timeout_s,
                RexPanes(plan.name, workdir, auto) if use_panes else None, ui, router, review_mode)
+    if not dry_run:
+        quota.refresh_live()
+    before = quota.used()
     pending = {t.id: t for t in plan.tasks}
     results: dict[str, ExecutionResult] = {}
     running: dict = {}  # future -> task
@@ -225,6 +229,9 @@ def run_plan(plan: TaskPlan, quota: QuotaStore, workdir: Path, run_dir: Path, *,
         raise
     pool.shutdown(wait=False)
     _save(run_dir, results)
+    if not dry_run:
+        quota.refresh_live()
+        (run_dir / "spent.json").write_text(json.dumps(quota.spent_since(before), indent=2))
     return results
 
 

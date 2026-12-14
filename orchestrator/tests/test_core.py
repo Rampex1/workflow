@@ -157,3 +157,52 @@ def test_tasks_writing_the_same_files_never_run_together(monkeypatch, tmp_path):
     assert peak == 1
     _, _, peak = _fake_run(monkeypatch, tmp_path, [], [t("c", ["RULES.md"]), t("d", ["SPIRITS.md"])])
     assert peak == 2  # different files: parallel
+
+
+def test_tasks_nobody_can_run_and_their_dependents(tmp_path):
+    from orchestrator.cli import unrunnable
+    from orchestrator.models import Route, TaskPlan
+    q = QuotaStore(tmp_path / "q.json")
+    q.set("codex", 0.0)
+    q.set("claude", 50.0)
+    t = lambda i, cli, deps=(): TaskNode(i, i, "coding", "low", "p", depends_on=list(deps),
+                                          routes=[Route(cli, "m", "m", "low", 5)] if cli else [])
+    plan = TaskPlan("g", "n", "test", [t("art", "codex"), t("sheet", "claude", ["art"]), t("pdf", "claude", ["sheet"]),
+                                         t("rules", "claude"), t("voice", None)])
+    assert unrunnable(plan, q) == (["art", "voice"], ["sheet", "pdf"])
+
+
+def test_pane_reports_when_agent_waits_on_you(monkeypatch, tmp_path):
+    from orchestrator import panes
+    monkeypatch.setattr(panes, "POLL_S", 0)
+    monkeypatch.setattr(panes, "STOP_GRACE_S", 0)
+    report = tmp_path / "t.md"
+    states = iter([{"state": "working"}, {"state": "blocked", "kind": "permission", "msg": "Run ls?"},
+                   {"state": "working"}, {"state": "done"}, {"state": "working"}])
+
+    def state(block):
+        s = next(states, None)
+        if s is None:
+            report.write_text("Did it.")  # the agent finally writes its report
+            return {"state": "working"}
+        return s
+
+    p = panes.RexPanes("t", tmp_path)
+    for name, fn in {"open": lambda *a: "b1", "close": lambda *a: None, "alive": lambda b: True,
+                     "tail": lambda b: "", "state": state}.items():
+        monkeypatch.setattr(p, name, fn)
+    seen = []
+    res = p.execute("t", "claude", "haiku", "low", "do it", False, report, 60, on_wait=seen.append)
+    assert res.status == "success"
+    assert seen == ["wants permission: Run ls?", None, "stopped without finishing; it may be asking you something", None]
+
+
+def test_quota_spent_by_a_run(tmp_path):
+    q = QuotaStore(tmp_path / "q.json")
+    q.data = {"claude": {"windows": [{"kind": "session", "used": 20}, {"kind": "weekly", "used": 70}]},
+              "codex": {"windows": [{"kind": "session", "used": 90}]}, "agy": {"remaining_pct": 50}}
+    before = q.used()
+    q.data["claude"]["windows"] = [{"kind": "session", "used": 23.5}, {"kind": "weekly", "used": 71}]
+    q.data["codex"]["windows"] = [{"kind": "session", "used": 4}]  # the 5h window reset mid-run
+    assert q.spent_since(before) == {"claude": {"session": 3.5, "weekly": 1.0}, "codex": {"session": 4.0}}
+    assert q.spent_since(q.used()) == {}

@@ -52,6 +52,8 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument("--headless", action="store_true", help="run agents in the background, not in Rex panes")
             p.add_argument("--timeout", type=float, default=60, help="minutes per agent")
             p.add_argument("--ask", action="store_true", help="agents ask you before shell commands (default: each CLI's auto mode)")
+            p.add_argument("--no-phone", action="store_true",
+                           help="don't message your phone (the /notify Telegram bot) when an agent needs you")
             p.add_argument("--review", choices=("auto", "all", "off"), default="auto",
                            help="another vendor checks finished work: auto = medium+ tasks that change files")
     r = sub.add_parser("route")
@@ -153,6 +155,7 @@ def run_goal(goal: str, a, router: TaskRouter, workdir: Path) -> int:
         return 0
     if a.cmd == "plan":
         return 0
+    _warn_unrunnable(plan, router)
     if not (a.yes or a.dry_run):
         rex_status("blocked", f"{plan.name}: run this plan?", kind="question")
         if console.input("Run it? [bold][Y/n][/] ").strip().lower() not in ("", "y", "yes"):
@@ -162,11 +165,33 @@ def run_goal(goal: str, a, router: TaskRouter, workdir: Path) -> int:
     if panes and not a.dry_run:
         _offer_trust(plan, workdir)
     live = sys.stdout.isatty()
-    with (Dashboard(plan, router.quota, router.usable, run_dir) if live else PlainLog()) as ui:
+    with (Dashboard(plan, router.quota, router.usable, run_dir, notify=not getattr(a, "no_phone", False))
+          if live else PlainLog()) as ui:
         results = run_plan(plan, router.quota, workdir, run_dir, dry_run=a.dry_run, max_workers=a.workers,
                            timeout_s=a.timeout * 60, use_panes=panes, auto=not a.ask, ui=ui,
                            router=router, review_mode=getattr(a, "review", "auto"))
     return 0 if all(x.status in ("success", "dry_run") for x in results.values()) else 1
+
+
+def unrunnable(plan, quota) -> tuple[list[str], list[str]]:
+    """Tasks no model can take right now (all at their stop limit), and the tasks that wait on them."""
+    blocked = [t.id for t in plan.tasks if not any(quota.remaining(r.cli) > 0 for r in t.routes)]
+    after, grew = set(blocked), True
+    while grew:
+        new = {t.id for t in plan.tasks if t.id not in after and after & set(t.depends_on)}
+        after |= new
+        grew = bool(new)
+    return blocked, [t.id for t in plan.tasks if t.id in after and t.id not in blocked]
+
+
+def _warn_unrunnable(plan, router: TaskRouter) -> None:
+    blocked, skipped = unrunnable(plan, router.quota)
+    if blocked:
+        title = {t.id: t.title for t in plan.tasks}
+        console.print(f"[yellow]⚠ No model can do {', '.join(title[t] for t in blocked)} right now "
+                      f"(every capable tool is at its stop limit; see [bold]quota[/]).[/]")
+        if skipped:
+            console.print(f"[yellow]  {', '.join(title[t] for t in skipped)} would be skipped too, since they wait on it.[/]")
 
 
 def _offer_trust(plan, workdir: Path) -> None:
