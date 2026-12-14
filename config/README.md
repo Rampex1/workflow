@@ -49,6 +49,26 @@ cp ~/.config/rex/init.lua rex/
 - `init.lua`: all key bindings (below). Herdr spaces are Rex sessions; tabs and panes are the same.
 - `settings.sh`: the settings Rex keeps in the app rather than a file: official Catppuccin Mocha (imported from `Catppuccin Mocha Official`, the same palette as Herdr's theme), dark, sidebar and window tinted with the theme, blue edge on the focused pane, unfocused panes dimmed text only, Glass style with glass panes (the blurred see-through look; needs macOS 26, skipped before that), JetBrainsMono Nerd Font Mono 18, ligatures off, Option sends Alt, key sequence hints on, and the sidebar on the left (sessions and their tabs, agent status on each tab; `Cmd-.` shows Activity grouped by session).
 - Ctrl-h/j/k/l is a Lua function in `init.lua`: it asks Rex what's in front of the focused pane and lets vim/nvim/fzf have the key, otherwise moves pane.
+- Code files open in nvim in Rex, not Cursor: clicking a link to a file (or double-clicking one in Finder) opens it in a new pane beside the one you're in, which closes when you quit nvim. Rex has no setting for this (it hands file links to macOS), so `Rex nvim.app` is made the default app for code types and runs `rex/rex-open`. Set up:
+
+  ```sh
+  # from this folder
+  app=~/Applications/"Rex nvim.app"
+  osacompile -o "$app" rex/rex-nvim.applescript
+  p="$app/Contents/Info.plist"
+  /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier local.rex-nvim" -c "Add :CFBundleDocumentTypes array" \
+    -c "Add :CFBundleDocumentTypes:0 dict" -c "Add :CFBundleDocumentTypes:0:CFBundleTypeRole string Editor" \
+    -c "Add :CFBundleDocumentTypes:0:LSHandlerRank string Alternate" -c "Add :CFBundleDocumentTypes:0:LSItemContentTypes array" \
+    -c "Add :CFBundleDocumentTypes:0:LSItemContentTypes:0 string public.data" "$p"
+  codesign --force --deep --sign - "$app"   # editing Info.plist breaks the signature
+  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$app"
+  brew install duti
+  for e in md markdown ts tsx js jsx mjs py lua swift toml yaml yml json sh zsh bash css scss go rs c h cpp hpp java kt rb sql vue svelte; do
+    duti -s local.rex-nvim .$e all
+  done
+  ```
+
+  Don't add `LSUIElement` (background-only) to the app: macOS then never runs its `open` handler. To go back, `~/.config/rex/file-handlers-before.txt` lists each extension's previous app; `duti -s <bundle id> .<ext> all` restores one.
 
 ## nightsky
 
