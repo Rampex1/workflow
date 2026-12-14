@@ -327,7 +327,7 @@ class Dashboard:
         head.add_column()
         head.add_column(justify="right")
         head.add_row(Text(self.plan.goal, style="grey62", overflow="ellipsis", no_wrap=True),
-                     Text(f"{ended}/{len(self.rows)} · {_clock(now - self.t0)}", style="bold"))
+                     Text(f"{ended}/{len(self.rows)} · {_clock(self.elapsed())}", style="bold"))
         bar = ProgressBar(total=len(self.rows), completed=ended, complete_style="green" if done == ended else "yellow",
                           finished_style="green")
         parts = [head, bar, Text(""), t]
@@ -344,6 +344,12 @@ class Dashboard:
         for r in self.rows.values():
             total = tokens.add(total, r["tokens"])
         return total
+
+    def elapsed(self) -> float:
+        """Seconds the run took: it stops counting once every task has ended."""
+        ends = [r["end"] for r in self.rows.values() if r["end"]]
+        over = all(r["status"] not in ("waiting", *ACTIVE) for r in self.rows.values())
+        return (max(ends) if over and ends else time.monotonic()) - self.t0
 
     def outcome(self) -> tuple[list[str], str]:
         """(tasks that didn't finish, one-line summary)."""
@@ -436,7 +442,7 @@ class Board:
     """Every run going on in this session: rendered into a Rex pane above the prompt (path set),
     printed by `status`, and summed up for the planner and for questions."""
 
-    KEEP_FINISHED = 2  # finished runs that stay on the board
+    KEEP_FINISHED = 5  # finished runs listed on the board, one line each
 
     def __init__(self, quota, usable: dict[str, bool], path: Path | None = None, notify: bool = True) -> None:
         self.quota, self.usable, self.path, self.notify = quota, usable, path, notify
@@ -489,9 +495,22 @@ class Board:
                              f"{': ' + r['note'] if r['note'] else ''}")
         return "\n".join(lines) or "Nothing has run yet in this session."
 
+    @staticmethod
+    def finished_line(j: dict) -> Text:
+        """A finished run, shrunk to one line: ✓ 1 · New game option: all 1 tasks done · 14:07 · 108.7k tokens."""
+        sym, color = {"done": ("✓", "green"), "failed": ("⚠", "yellow")}.get(j["state"], ("■", "grey50"))
+        d = j["dash"]
+        if d is None:  # it never got past planning
+            what, extra = j["goal"], " · didn't start"
+        else:
+            used = tokens.short(tokens.count(d.used()))
+            what, extra = d.outcome()[1], f" · {_clock(d.elapsed())}" + (f" · {used} tokens" if used else "")
+        return Text.assemble((f"{sym} ", color), (f"{j['n']} · ", "grey50"), (what, "grey62"), (extra, "grey50"),
+                             no_wrap=True, overflow="ellipsis")
+
     def __rich__(self) -> Group:
-        shown = self.active() + [j for j in self.jobs if j not in self.active()][-self.KEEP_FINISHED:]
-        shown.sort(key=lambda j: j["n"])
+        shown = sorted(self.active(), key=lambda j: j["n"])
+        finished = [j for j in self.jobs if j not in shown][-self.KEEP_FINISHED:]
         parts = []
         for j in shown:
             if j["dash"]:
@@ -502,6 +521,8 @@ class Board:
                                    subtitle=f"[grey50]{_clock(time.monotonic() - j['t0'])}[/]", subtitle_align="right"))
         if not parts:
             parts.append(Text("Nothing running. Type a goal below; you can add more while it works.", style="grey50"))
+        if finished:
+            parts += [Text(""), *map(self.finished_line, finished)]
         parts += [Text(""), quota_bars(self.quota, self.usable),
                   spent_line(self.quota.spent_since(self.before), "this session used")]
         if self.events:

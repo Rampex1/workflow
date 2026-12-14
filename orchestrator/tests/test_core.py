@@ -523,3 +523,25 @@ def test_a_big_goal_keeps_the_rest_for_later():
     task = {"id": "d3", "title": "Port D3", "skill": "coding", "complexity": "medium", "prompt": "p",
             "depends_on": [], "read_only": False, "writes": ["scripts/"]}
     assert parse_tasks(json.dumps({"name": "x", "tasks": [task], "later": "D4 and D5. "}), ["coding"])[2] == "D4 and D5."
+
+
+def test_a_finished_run_shrinks_to_one_line_and_its_clock_stops(tmp_path):
+    from rich.console import Console
+    from orchestrator.models import ExecutionResult, Route, TaskPlan
+    from orchestrator.ui import Board, Dashboard
+    board = Board(QuotaStore(tmp_path / "q.json"), {})
+    plan = TaskPlan("g", "New game option", "t", [TaskNode("menu", "Menu", "coding", "low", "p",
+                                                           routes=[Route("claude", "sonnet", "s", "low", 1)])])
+    dash = Dashboard(plan, board.quota, {}, tmp_path, notify=False, board=board, title="1 · x", ref="1")
+    dash.started("menu", plan.tasks[0].routes[0])
+    dash.finished(ExecutionResult("menu", "claude", "sonnet", "success", output="Done."))
+    took = dash.elapsed()
+    time.sleep(0.05)
+    assert dash.elapsed() == took  # stopped counting
+    job = board.add("g"); job.update(dash=dash, state="done")
+    board.add("broken goal")["state"] = "failed"  # planning failed: no dashboard
+    out = Console(width=100, record=True)
+    out.print(board)
+    text = out.export_text()
+    assert "✓ 1 · New game option: all 1 tasks done · 0s" in text and "⚠ 2 · broken goal · didn't start" in text
+    assert "Menu" not in text  # no full panel for finished runs
