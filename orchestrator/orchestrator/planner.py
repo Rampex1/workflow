@@ -92,7 +92,8 @@ def parse_tasks(raw: str, skills: list[str]) -> tuple[str, list[TaskNode]]:
 
 
 def build_plan(goal: str, router: TaskRouter, workdir: Path, plan_file: Path | None = None,
-               planner_complexity: str = "medium", context: str = "") -> TaskPlan:
+               planner_complexity: str = "medium", context: str = "", progress=lambda msg: None) -> TaskPlan:
+    """progress(msg) hears each step: which model is planning, and why it moved on to the next."""
     skills = router.skills()
     if plan_file:
         (name, tasks), planner = parse_tasks(plan_file.read_text(), skills), f"file:{plan_file}"
@@ -101,18 +102,22 @@ def build_plan(goal: str, router: TaskRouter, workdir: Path, plan_file: Path | N
         errors = []
         tasks = None
         for r in routes[:3]:
+            progress(f"planning with {r.model_id}")
             res = execute("plan", r.cli, r.model, PLAN_PROMPT.format(skills=", ".join(skills), goal=goal, context=context),
                           workdir, effort=r.effort, read_only=True, schema=plan_schema(skills), timeout_s=600)
             if res.status != "success":
                 errors.append(f"{r.cli}/{r.model}: {res.error[:300]}")
-                if is_rate_limit_error(res.error):
+                limit = is_rate_limit_error(res.error)
+                if limit:
                     router.quota.mark_exhausted(r.cli, res.error)
+                progress(f"{r.model_id} " + ("hit its limit" if limit else "failed: " + (res.error.strip().splitlines() or ["no reply"])[0][:120]))
                 continue
             try:
                 (name, tasks), planner = parse_tasks(res.output, skills), f"{r.cli}/{r.model}"
                 break
             except (ValueError, KeyError, json.JSONDecodeError) as exc:
                 errors.append(f"{r.cli}/{r.model}: unusable plan ({exc})")
+                progress(f"{r.model_id} gave an unusable plan")
         if tasks is None:
             raise RuntimeError("No model could plan this goal.\n" + "\n".join(errors or ["no route for 'planning' (all quotas spent?)"]))
     for t in tasks:

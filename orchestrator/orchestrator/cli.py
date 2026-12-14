@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
@@ -19,6 +20,7 @@ from .quota import QuotaStore
 from .resume import follow_up_context, resume_context
 from . import tokens, trust, voice
 from rich.markdown import Markdown
+from rich.markup import escape
 from rich.panel import Panel
 from rich.text import Text
 
@@ -27,6 +29,8 @@ from .ui import (PHONE_AFTER_S, PROMPT, Board, Dashboard, PlainLog, banner, boar
                  prompt_active, rex_status, say, show_plan)
 from .router import Outcomes, TaskRouter, load_models
 from .runner import Claims, run_plan
+
+HEARTBEAT_S = 30  # how often a long planning step or answer says it's still going
 
 ROOT = Path(__file__).resolve().parent.parent
 MODELS = ROOT / "config" / "models.json"
@@ -208,7 +212,7 @@ def prompt_loop(a, workdir: Path, first: str | None = None) -> int:
                 _stop(line, board)
             elif line.split()[:1] in (["good"], ["bad"]):
                 _rate(line, board, router)
-            elif line.endswith("?"):
+            elif "?" in line:  # "what happened? I think codex ran out." is a question too
                 threading.Thread(target=_answer, args=(line, workdir, board), daemon=True).start()
             else:
                 _start(line, a, workdir, board, claims)
@@ -245,7 +249,8 @@ def _job(job: dict, goal: str, plan_file, a, workdir: Path, board: Board, claims
             context += ("\n\n## Already running in this session\nDon't redo this work. If a task needs one of these "
                         "tasks' results (e.g. a file it is still writing), list it in depends_on exactly as shown, "
                         "like \"1/rules\", and it will wait for it.\n" + board.summary())
-        plan = build_plan(goal, router, workdir, plan_file, a.planner, context)
+        with _heartbeat(f"{n} ·") as step:
+            plan = build_plan(goal, router, workdir, plan_file, a.planner, context, progress=step)
         for t in plan.tasks:  # drop references to tasks that don't exist (the planner may guess)
             bad = [d for d in t.depends_on if "/" in d and not _known(d, board)]
             if bad:
@@ -347,14 +352,36 @@ def _answer(question: str, workdir: Path, board: Board) -> None:
     route = next((r for r in router.route("research", "low") if router.quota.remaining(r.cli) > 0), None)
     if route is None:
         return say("[yellow]No model has quota to answer right now.[/]")
-    say(f"[grey50]asking {route.model_id}…[/]")
     prompt = ANSWER_PROMPT.format(status=board.summary(), history=follow_up_context(workdir), question=question)
-    res = execute("question", route.cli, route.model, prompt, workdir, effort=route.effort, read_only=True,
-                  timeout_s=300)
+    with _heartbeat("?") as step:
+        step(f"asking {route.model_id}")
+        res = execute("question", route.cli, route.model, prompt, workdir, effort=route.effort, read_only=True,
+                      timeout_s=300)
     if res.status != "success":
         return say(f"[red]Couldn't answer: {res.error.splitlines()[0] if res.error else 'no reply'}[/]")
     say(Panel(Markdown(res.output.strip()), title=f"[grey50]{question}[/]", title_align="left",
               border_style="grey35", padding=(0, 1)))
+
+
+@contextmanager
+def _heartbeat(label: str, every: float = HEARTBEAT_S):
+    """Yields step(msg), which shows "label msg…"; while the block runs, a "still …" line every `every` seconds."""
+    now, done, t0 = [label], threading.Event(), time.monotonic()
+
+    def step(msg: str) -> None:
+        now[0] = msg
+        say(f"[grey50]{label} {escape(msg)}[/]")
+
+    def tick() -> None:
+        while not done.wait(every):
+            secs = int(time.monotonic() - t0)
+            say(f"[grey50]{label} still {escape(now[0])} · {secs // 60}m{secs % 60:02d}s[/]")
+
+    threading.Thread(target=tick, daemon=True).start()
+    try:
+        yield step
+    finally:
+        done.set()
 
 
 def _new_run_dir(workdir: Path) -> Path:

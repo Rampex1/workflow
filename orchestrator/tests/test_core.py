@@ -442,3 +442,19 @@ def test_voice_drops_whisper_noise_markers(monkeypatch, tmp_path):
     monkeypatch.setattr(voice, "MODEL", tmp_path / "none.bin")
     monkeypatch.setattr(voice.shutil, "which", lambda c: "/bin/" + c)
     assert "speech model" in voice.missing()
+
+
+def test_planning_says_which_model_and_why_it_moved_on(monkeypatch, tmp_path):
+    from orchestrator import planner
+    from orchestrator.models import ExecutionResult
+    r = router(tmp_path, CHEAP, PRICEY)
+    plan = json.dumps({"name": "n", "tasks": [{"id": "a", "title": "A", "prompt": "do a", "skill": "coding",
+                                                "complexity": "low", "depends_on": [], "writes": []}]})
+    replies = [ExecutionResult("plan", "a", "cheap", "failed", error="usage limit reached"),
+               ExecutionResult("plan", "b", "pricey", "success", output=plan)]
+    monkeypatch.setattr(planner, "execute", lambda *a, **k: replies.pop(0))
+    heard = []
+    r.models[0].skills["planning"] = r.models[1].skills["planning"] = 8
+    p = planner.build_plan("goal", r, tmp_path, progress=heard.append)
+    assert [t.id for t in p.tasks] == ["a"]
+    assert heard[0].startswith("planning with ") and "hit its limit" in heard[1] and heard[2].startswith("planning with ")
