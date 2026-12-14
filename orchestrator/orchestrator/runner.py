@@ -206,6 +206,9 @@ def run_plan(plan: TaskPlan, quota: QuotaStore, workdir: Path, run_dir: Path, *,
     ui = ui or PlainLog()
     waves(plan.tasks)  # validate
     run_dir.mkdir(parents=True, exist_ok=True)
+    ignore = run_dir.parent / ".gitignore"  # keep run logs out of the project's git, without touching its .gitignore
+    if not ignore.exists():
+        ignore.write_text("*\n")
     (run_dir / "plan.json").write_text(json.dumps(plan.to_dict(), indent=2))
     run = _Run(quota, workdir, run_dir, dry_run, timeout_s,
                RexPanes(plan.name, workdir, auto) if use_panes else None, ui, router, review_mode)

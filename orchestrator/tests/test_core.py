@@ -152,6 +152,7 @@ def test_review_sends_work_back_once_then_passes(monkeypatch, tmp_path):
     assert res["script"].review == "fixed after review"
     assert len(log) == 2 and "intro is missing" in log[1][2]  # the fix attempt got the reviewer's notes
     assert (tmp_path / "run" / "script.review0.json").exists()
+    assert (tmp_path / ".gitignore").read_text() == "*\n"  # run logs stay out of git
 
 
 def test_tasks_writing_the_same_files_never_run_together(monkeypatch, tmp_path):
