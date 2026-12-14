@@ -69,7 +69,7 @@ before trusting it. Full reports are in {run}/<task id>.md. If everything is don
 
 ## Earlier tasks
 {lines}
-
+{f"{chr(10)}## Left for later last time{chr(10)}{plan['later']}{chr(10)}" if plan.get('later') else ""}
 {_git_summary(workdir)}"""
 
 
@@ -96,5 +96,6 @@ def banner(workdir: Path) -> str:
     plan = json.loads((run / "plan.json").read_text())
     status = task_status(run)
     done = sum(s == "done" for s, _ in status.values())
-    left = "" if done == len(status) else " Press Enter to finish the rest."
+    left = (" Press Enter to finish the rest." if done < len(status)
+            else f" Left for later: {plan['later']} Press Enter to do it." if plan.get("later") else "")
     return f"Last run: {plan.get('name', run.name)} ({done}/{len(status)} tasks done): {plan['goal']}{left}"

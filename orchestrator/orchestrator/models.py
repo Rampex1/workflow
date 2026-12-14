@@ -51,6 +51,7 @@ class TaskPlan:
     name: str  # short title for the Rex tabs, e.g. "Design Lab"
     planner: str
     tasks: list[TaskNode] = field(default_factory=list)
+    later: str = ""  # the rest of a big goal, left for the next run (Enter continues it)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

@@ -200,6 +200,12 @@ def test_pane_reports_when_agent_waits_on_you(monkeypatch, tmp_path):
     assert res.status == "success"
     assert seen == ["wants permission: Run ls?", None, "stopped without finishing; it may be asking you something", None]
 
+    closed, checks = [], iter([None, None, "session 81% used, stops at 80%"])
+    monkeypatch.setattr(p, "close", lambda cli, block: closed.append(block))
+    res = p.execute("t2", "codex", "sol", "high", "port it", False, tmp_path / "t2.md", 60,
+                    over_limit=lambda: next(checks))
+    assert res.error == f"{panes.LIMIT_STOP}: session 81% used, stops at 80%" and closed == ["b1"]
+
 
 def test_quota_spent_by_a_run(tmp_path):
     q = QuotaStore(tmp_path / "q.json")
@@ -458,3 +464,55 @@ def test_planning_says_which_model_and_why_it_moved_on(monkeypatch, tmp_path):
     p = planner.build_plan("goal", r, tmp_path, progress=heard.append)
     assert [t.id for t in p.tasks] == ["a"]
     assert heard[0].startswith("planning with ") and "hit its limit" in heard[1] and heard[2].startswith("planning with ")
+
+
+def test_codex_usage_skips_limit_records_without_numbers(tmp_path):
+    from orchestrator.quota import read_codex
+    day = tmp_path / "2026" / "12" / "14"; day.mkdir(parents=True)
+    ev = lambda rl: json.dumps({"payload": {"type": "token_count", "rate_limits": rl}})
+    (day / "rollout.jsonl").write_text("\n".join([
+        ev({"limit_id": "codex", "primary": {"used_percent": 94.0, "window_minutes": 300, "resets_at": 1},
+            "secondary": {"used_percent": 48.0, "window_minutes": 10080, "resets_at": 2}}),
+        ev({"limit_id": "premium", "primary": None, "secondary": None})]))  # newest, but no numbers
+    assert [(w["kind"], w["used"]) for w in read_codex(tmp_path)] == [("session", 94.0), ("weekly", 48.0)]
+
+
+def test_agent_is_stopped_at_the_limit_and_the_next_model_carries_on(monkeypatch, tmp_path):
+    from orchestrator import adapters, runner
+    from orchestrator.models import ExecutionResult, Route, TaskPlan
+    from orchestrator.panes import LIMIT_STOP
+    from orchestrator.router import Outcomes
+
+    monkeypatch.setitem(adapters.BUILDERS, "codex", lambda *a: ["sleep", "30"])
+    t0 = time.monotonic()
+    res = adapters.execute("t", "codex", "sol", "p", tmp_path, over_limit=lambda: "session 81% used, stops at 80%")
+    assert res.error.startswith(LIMIT_STOP) and time.monotonic() - t0 < 10  # killed, not waited out
+
+    prompts = []
+
+    def fake_execute(task_id, cli, model, prompt, workdir, **kw):
+        prompts.append(prompt)
+        if cli == "codex":
+            return ExecutionResult(task_id, cli, model, "failed", error=f"{LIMIT_STOP}: session 81% used")
+        return ExecutionResult(task_id, cli, model, "success", output="carried on")
+
+    class Router:
+        outcomes = Outcomes()
+        def route(self, skill, complexity):
+            return []
+
+    q = QuotaStore(tmp_path / "q.json")
+    monkeypatch.setattr(q, "refresh_live", lambda *a, **k: None)
+    monkeypatch.setattr(runner, "execute", fake_execute)
+    task = TaskNode("port", "Port D3", "coding", "medium", "Port D3", writes=["scripts/"],
+                    routes=[Route("codex", "sol", "gpt-6.2-sol", "medium", 6), Route("claude", "sonnet", "sonnet", "medium", 5)])
+    out = runner.run_plan(TaskPlan("g", "n", "test", [task]), q, tmp_path, tmp_path / "run", router=Router())
+    assert out["port"].status == "success" and runner.PARTWAY_NOTE in prompts[1] and runner.PARTWAY_NOTE not in prompts[0]
+    assert "gpt-6.2-sol|coding" not in Router.outcomes.data  # running out isn't the model's fault
+
+
+def test_a_big_goal_keeps_the_rest_for_later():
+    from orchestrator.planner import parse_tasks
+    task = {"id": "d3", "title": "Port D3", "skill": "coding", "complexity": "medium", "prompt": "p",
+            "depends_on": [], "read_only": False, "writes": ["scripts/"]}
+    assert parse_tasks(json.dumps({"name": "x", "tasks": [task], "later": "D4 and D5. "}), ["coding"])[2] == "D4 and D5."

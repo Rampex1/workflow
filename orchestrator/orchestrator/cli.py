@@ -265,6 +265,8 @@ def _job(job: dict, goal: str, plan_file, a, workdir: Path, board: Board, claims
         blocked, _ = unrunnable(plan, router.quota)
         say(Text.assemble((f"{n} · {plan.name}: ", "bold"), (f"{len(plan.tasks)} task(s) → ", "grey62"),
                           ", ".join(f"{t.title} ({t.routes[0].model_id if t.routes else 'no model'})" for t in plan.tasks)))
+        if plan.later:
+            say(f"[grey50]  left for later: {escape(plan.later)} (Enter, once this is done, plans it)[/]")
         if blocked:
             say(f"[yellow]  ⚠ no model can do {', '.join(blocked)} right now; it will be skipped (see quota).[/]")
         run_dir = _new_run_dir(workdir)

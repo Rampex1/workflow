@@ -17,7 +17,7 @@ from pathlib import Path
 from . import tokens
 from .adapters import execute
 from .models import ExecutionResult, Route, TaskNode, TaskPlan
-from .panes import CANCELLED, RexPanes
+from .panes import CANCELLED, LIMIT_STOP, RexPanes
 from .planner import waves
 from .quota import REFRESH_EVERY_S, QuotaStore, is_rate_limit_error
 
@@ -47,6 +47,11 @@ Check the actual files in the working directory ({files}); don't trust the repor
 problems that matter: requirements missed, broken or wrong output, bugs, content that doesn't do what the
 task asked. Not for style or taste. Each problem should say what is wrong and where, so it can be fixed.
 Return verdict "pass" if the work is acceptable as it is."""
+
+PARTWAY_NOTE = """
+
+Another agent started this task and was stopped partway because its tool hit its usage limit. Its changes are
+already in the files: check what it did and carry on from there rather than starting over."""
 
 FAIL_NOTE = """
 
@@ -122,6 +127,12 @@ class _Run:
         self.dry_run, self.timeout_s, self.panes, self.ui = dry_run, timeout_s, panes, ui
         self.router, self.review_mode = router, review_mode
 
+    def over_limit(self, cli: str) -> str | None:
+        """Why `cli` must stop now (it crossed its stop limit), checked live at most every REFRESH_EVERY_S."""
+        self.quota.refresh_live(REFRESH_EVERY_S)
+        left, why, _ = self.quota.status(cli)
+        return (why or "out of quota") if left <= 0 else None
+
     def attempt(self, node: TaskNode, routes: list[Route], prompt: str) -> ExecutionResult:
         """Try routes in order until one succeeds."""
         errors, used = [], {}
@@ -134,10 +145,12 @@ class _Run:
             if self.panes and not self.dry_run:
                 res = self.panes.execute(node.id, r.cli, r.model, r.effort, full, node.read_only,
                                          self.run_dir / f"{node.id}.md", self.timeout_s,
-                                         on_wait=lambda reason: self.ui.waiting(node.id, reason))
+                                         on_wait=lambda reason: self.ui.waiting(node.id, reason),
+                                         over_limit=lambda: self.over_limit(r.cli))
             else:
                 res = execute(node.id, r.cli, r.model, full, self.workdir, effort=r.effort,
-                              read_only=node.read_only, timeout_s=self.timeout_s, dry_run=self.dry_run, stop=self.stop)
+                              read_only=node.read_only, timeout_s=self.timeout_s, dry_run=self.dry_run, stop=self.stop,
+                              over_limit=None if self.dry_run else lambda: self.over_limit(r.cli))
                 if res.status == "success":
                     (self.run_dir / f"{node.id}.md").write_text(res.output)
             spent = None if self.dry_run else tokens.read(r.cli, tag, since)
@@ -149,7 +162,10 @@ class _Run:
                 res.status, res.error = "failed", first
             if res.status != "failed":
                 return res
-            if self.router and not res.error.startswith(CANCELLED) and not is_rate_limit_error(res.error):
+            if res.error.startswith(LIMIT_STOP):  # the next model finds its half-done changes in the files
+                prompt += PARTWAY_NOTE
+            if (self.router and not res.error.startswith((CANCELLED, LIMIT_STOP))
+                    and not is_rate_limit_error(res.error)):
                 self.router.outcomes.record(r.model_id, node.skill, "failed")
             errors.append(f"{r.cli}/{r.model}: {res.error[:300]}")
             self.ui.note(f"{node.id} failed on {r.cli}/{r.model}: {res.error.splitlines()[0][:120] if res.error else ''}")

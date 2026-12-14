@@ -12,7 +12,7 @@ from .models import Complexity, ModelProfile, Route
 from .quota import QuotaStore
 
 # How hard to penalize quota burn, and the minimum skill score allowed, per complexity.
-COST_WEIGHT = {"low": 2.0, "medium": 1.0, "high": 0.3, "critical": 0.0}
+COST_WEIGHT = {"low": 2.0, "medium": 1.0, "high": 0.8, "critical": 0.0}  # high: one astra task took 80% of a Plus 5-hour window
 MIN_SKILL = {"low": 3, "medium": 5, "high": 7, "critical": 8}
 GOOD_ENOUGH = {"low": 6, "medium": 8, "high": 10, "critical": 10}  # skill above this earns nothing extra
 EFFORT = {"low": "low", "medium": "medium", "high": "high", "critical": "xhigh"}

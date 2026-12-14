@@ -20,6 +20,7 @@ POLL_S = 3.0
 STOP_GRACE_S = 30.0  # an agent idle this long without its report has probably asked you something
 WAIT_REASON = {"permission": "wants permission", "question": "has a question", "auth": "needs you to log in"}
 CANCELLED = "cancelled"  # you closed the pane: stop this task, don't retry it on another model
+LIMIT_STOP = "stop limit reached partway"  # its tool crossed its stop limit; the next model carries on
 LIMIT_TAIL_LINES = 12  # only the bottom of the screen, so code that mentions "rate limit" doesn't trip it
 
 REPORT_INSTRUCTIONS = """
@@ -131,9 +132,10 @@ class RexPanes:
         return records[0] if records else {}
 
     def execute(self, task_id: str, cli: str, model: str, effort: str, prompt: str, read_only: bool,
-                report: Path, timeout_s: float, on_wait=None) -> ExecutionResult:
+                report: Path, timeout_s: float, on_wait=None, over_limit=None) -> ExecutionResult:
         """Run one agent in a pane until it writes its report. on_wait(reason) fires when it starts
-        waiting for you, and on_wait(None) when it gets going again."""
+        waiting for you, and on_wait(None) when it gets going again. over_limit() returning a reason
+        (its tool crossed its stop limit) closes the pane."""
         report.unlink(missing_ok=True)
         note = " Do not change any project files; only read, then write the report." if read_only else ""
         full = prompt + REPORT_INSTRUCTIONS.format(read_only=note, report=report)
@@ -158,6 +160,10 @@ class RexPanes:
             if not self.alive(block):
                 self.close(cli, block)
                 return result("failed", error=f"{CANCELLED}: pane closed before the agent wrote its report")
+            limit = over_limit() if over_limit else None
+            if limit:
+                self.close(cli, block)
+                return result("failed", error=f"{LIMIT_STOP}: {limit}")
             screen = self.tail(block)
             if is_rate_limit_error(screen):
                 self.close(cli, block)

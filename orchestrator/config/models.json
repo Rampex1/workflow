@@ -59,9 +59,9 @@
       "sources": ["https://platform.claude.com/docs/en/about-claude/pricing", "https://artificialanalysis.ai/models/claude-haiku-5-5"]
     },
     {
-      "id": "gemini-4-hydrogen", "cli": "agy", "arg": "gemini-4-hydrogen", "cost": 2,
+      "id": "gemini-4-hydrogen", "cli": "agy", "arg": "gemini-4-hydrogen", "cost": 4,
       "skills": {"planning": 6, "research": 7, "writing": 7, "coding": 7, "frontend": 6.5, "debugging": 7, "review": 6.5, "data": 7.5},
-      "notes": "$1.50/$7.50. AA index 54 (xhigh), TB4.1 55.1%. Separate weekly quota in Antigravity. Executes plans better than it makes them, so planning is scored low. agy takes effort as a model suffix.",
+      "notes": "$1.50/$7.50. AA index 54 (xhigh), TB4.1 55.1%. Separate weekly quota in Antigravity, and a small one: a 7-minute task used 68% of a week (2026-12-14), so cost is 4 though the price is low. Executes plans better than it makes them, so planning is scored low. agy takes effort as a model suffix.",
       "sources": ["https://aistudio.google.com/docs/pricing", "https://artificialanalysis.ai/models/releases/gemini-4-hydrogen", "https://www.analyticsvidhya.com/blog/2026/11/gemini-4-hydrogen-review/"]
     },
     {

@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from .models import ExecutionResult
-from .panes import CANCELLED
+from .panes import CANCELLED, LIMIT_STOP
 
 
 def _agy(prompt, model, effort, read_only, schema_file, out_file, workdir):
@@ -72,9 +72,10 @@ def extract_text(raw: str) -> str:
 def execute(
     task_id: str, cli: str, model: str, prompt: str, workdir: Path, *, effort: str = "medium",
     read_only: bool = False, schema: dict[str, Any] | None = None, timeout_s: float = 900.0,
-    dry_run: bool = False, stop: threading.Event | None = None,
+    dry_run: bool = False, stop: threading.Event | None = None, over_limit=None,
 ) -> ExecutionResult:
-    """Run one headless agent to the end. Setting `stop` ends it early (and everything it started)."""
+    """Run one headless agent to the end. Setting `stop` ends it early (and everything it started),
+    and so does over_limit() returning a reason (its tool crossed its stop limit)."""
     with tempfile.TemporaryDirectory(prefix="orch_") as tmp:
         schema_file = None
         if schema is not None:
@@ -98,9 +99,11 @@ def execute(
                 break
             except subprocess.TimeoutExpired:
                 over = time.monotonic() - start > timeout_s
-                if over or (stop and stop.is_set()):
+                limit = over_limit() if over_limit else None
+                if over or limit or (stop and stop.is_set()):
                     _kill(proc)
-                    error = f"timed out after {timeout_s:.0f}s" if over else f"{CANCELLED}: stopped by you"
+                    error = (f"timed out after {timeout_s:.0f}s" if over else f"{LIMIT_STOP}: {limit}" if limit
+                             else f"{CANCELLED}: stopped by you")
                     return ExecutionResult(task_id, cli, model, "failed", error=error, command=cmd,
                                            duration_s=round(time.monotonic() - start, 1))
         dur = round(time.monotonic() - start, 1)

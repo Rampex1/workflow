@@ -48,15 +48,12 @@ def read_agy() -> list[dict] | None:
 
 
 def read_codex(sessions: Path = Path.home() / ".codex" / "sessions") -> list[dict] | None:
-    """Last `rate_limits` event in the newest Codex session log."""
+    """Newest `rate_limits` event with numbers in it. Some (limit_id "premium") have none; skip those."""
     files = sorted(sessions.rglob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True) if sessions.exists() else []
     for f in files[:5]:
-        last = None
-        for line in f.read_text(encoding="utf-8", errors="ignore").splitlines():
-            if '"rate_limits"' in line:
-                last = line
-        if last:
-            return codex_windows(json.loads(last))
+        for line in reversed(f.read_text(encoding="utf-8", errors="ignore").splitlines()):
+            if '"rate_limits"' in line and (windows := codex_windows(json.loads(line))):
+                return windows
     return None
 
 

@@ -11,9 +11,17 @@ from .quota import is_rate_limit_error
 from .models import COMPLEXITIES, TaskNode, TaskPlan
 from .router import TaskRouter
 
-PLAN_PROMPT = """You are a planner. Split the goal into the FEWEST tasks that can run on separate AI agents.
+MAX_TASKS = 5  # per plan: a big goal is done a slice at a time, so one prompt can't spend a whole week
+
+PLAN_PROMPT = """You are a planner. Split the goal into small tasks that can run on separate AI agents.
+Usage limits are tight: one long agent task can use up a tool's whole 5-hour allowance. So:
+- Keep each task small: one clear result an agent can finish in about 15 minutes (one feature, one fix,
+  one document, one asset set). Never give an agent a whole milestone, a full QA pass, or "finish X".
+- Plan at most {max_tasks} tasks. If the goal needs more, plan only the first and most useful part now and
+  describe the rest in "later" (one or two sentences); the user runs it next. Otherwise "later" is "".
+- Tell each agent to check only what it changed (the relevant tests, not the whole suite).
 Each task gets one skill from: {skills}.
-Tag complexity honestly so cheap models get easy work:
+Complexity is about how hard the work is, not how big it is. Tag it honestly so cheap models get easy work:
 - low: mechanical edits, boilerplate, formatting, simple lookups
 - medium: normal feature work, writing, standard research
 - high: tricky design, hard bugs, quality-critical creative work (e.g. a video thumbnail)
@@ -47,8 +55,9 @@ def plan_schema(skills: list[str]) -> dict:
     }
     return {"type": "object",
             "properties": {"name": {"type": "string", "description": "2-3 word title for this job"},
-                           "tasks": {"type": "array", "items": task}},
-            "required": ["name", "tasks"], "additionalProperties": False}
+                           "tasks": {"type": "array", "items": task},
+                           "later": {"type": "string", "description": "what is left of the goal for a later run"}},
+            "required": ["name", "tasks", "later"], "additionalProperties": False}
 
 
 def waves(tasks: list[TaskNode]) -> list[list[str]]:
@@ -74,7 +83,7 @@ def waves(tasks: list[TaskNode]) -> list[list[str]]:
     return out
 
 
-def parse_tasks(raw: str, skills: list[str]) -> tuple[str, list[TaskNode]]:
+def parse_tasks(raw: str, skills: list[str]) -> tuple[str, list[TaskNode], str]:
     m = re.search(r"\{.*\}", raw, flags=re.DOTALL)
     payload = json.loads(m.group(0) if m else raw)
     items = payload["tasks"]
@@ -88,7 +97,8 @@ def parse_tasks(raw: str, skills: list[str]) -> tuple[str, list[TaskNode]]:
                               read_only=bool(it.get("read_only", False)),
                               writes=[] if it.get("read_only") else [str(w) for w in it.get("writes") or ["."]]))
     waves(tasks)
-    return str(payload.get("name") or "Orchestrate")[:30], tasks  # an empty list means nothing left to do
+    # an empty list means nothing left to do; "later" is what a big goal leaves for the next run
+    return str(payload.get("name") or "Orchestrate")[:30], tasks, str(payload.get("later") or "").strip()
 
 
 def build_plan(goal: str, router: TaskRouter, workdir: Path, plan_file: Path | None = None,
@@ -96,14 +106,15 @@ def build_plan(goal: str, router: TaskRouter, workdir: Path, plan_file: Path | N
     """progress(msg) hears each step: which model is planning, and why it moved on to the next."""
     skills = router.skills()
     if plan_file:
-        (name, tasks), planner = parse_tasks(plan_file.read_text(), skills), f"file:{plan_file}"
+        (name, tasks, later), planner = parse_tasks(plan_file.read_text(), skills), f"file:{plan_file}"
     else:
         routes = router.route("planning", planner_complexity)  # type: ignore[arg-type]
         errors = []
         tasks = None
         for r in routes[:3]:
             progress(f"planning with {r.model_id}")
-            res = execute("plan", r.cli, r.model, PLAN_PROMPT.format(skills=", ".join(skills), goal=goal, context=context),
+            prompt = PLAN_PROMPT.format(skills=", ".join(skills), goal=goal, context=context, max_tasks=MAX_TASKS)
+            res = execute("plan", r.cli, r.model, prompt,
                           workdir, effort=r.effort, read_only=True, schema=plan_schema(skills), timeout_s=600)
             if res.status != "success":
                 errors.append(f"{r.cli}/{r.model}: {res.error[:300]}")
@@ -113,7 +124,7 @@ def build_plan(goal: str, router: TaskRouter, workdir: Path, plan_file: Path | N
                 progress(f"{r.model_id} " + ("hit its limit" if limit else "failed: " + (res.error.strip().splitlines() or ["no reply"])[0][:120]))
                 continue
             try:
-                (name, tasks), planner = parse_tasks(res.output, skills), f"{r.cli}/{r.model}"
+                (name, tasks, later), planner = parse_tasks(res.output, skills), f"{r.cli}/{r.model}"
                 break
             except (ValueError, KeyError, json.JSONDecodeError) as exc:
                 errors.append(f"{r.cli}/{r.model}: unusable plan ({exc})")
@@ -122,4 +133,4 @@ def build_plan(goal: str, router: TaskRouter, workdir: Path, plan_file: Path | N
             raise RuntimeError("No model could plan this goal.\n" + "\n".join(errors or ["no route for 'planning' (all quotas spent?)"]))
     for t in tasks:
         t.routes = router.route(t.skill, t.complexity)
-    return TaskPlan(goal=goal, name=name, planner=planner, tasks=tasks)
+    return TaskPlan(goal=goal, name=name, planner=planner, tasks=tasks, later=later)
