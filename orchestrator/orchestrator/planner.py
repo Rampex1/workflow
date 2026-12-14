@@ -21,6 +21,9 @@ Tag complexity honestly so cheap models get easy work:
 Each prompt must be self-contained: the agent sees only its prompt plus outputs of its depends_on tasks.
 Agents share one working directory; tell them which files to write and read.
 Mark read_only true for tasks that must not change files (research, review).
+List in "writes" every file or folder each task will create or change (e.g. "SCRIPT.md", "assets/"), so
+tasks that touch the same files never run at the same time. Use ["."] only if you truly can't tell;
+read-only tasks write [].
 
 Goal: {goal}
 {context}"""
@@ -37,8 +40,9 @@ def plan_schema(skills: list[str]) -> dict:
             "prompt": {"type": "string"},
             "depends_on": {"type": "array", "items": {"type": "string"}},
             "read_only": {"type": "boolean"},
+            "writes": {"type": "array", "items": {"type": "string"}},
         },
-        "required": ["id", "title", "skill", "complexity", "prompt", "depends_on", "read_only"],
+        "required": ["id", "title", "skill", "complexity", "prompt", "depends_on", "read_only", "writes"],
         "additionalProperties": False,
     }
     return {"type": "object",
@@ -80,7 +84,8 @@ def parse_tasks(raw: str, skills: list[str]) -> tuple[str, list[TaskNode]]:
         tasks.append(TaskNode(id=str(it["id"]), title=it["title"], skill=it["skill"],
                               complexity=it["complexity"], prompt=it["prompt"],
                               depends_on=[str(d) for d in it.get("depends_on", [])],
-                              read_only=bool(it.get("read_only", False))))
+                              read_only=bool(it.get("read_only", False)),
+                              writes=[] if it.get("read_only") else [str(w) for w in it.get("writes") or ["."]]))
     waves(tasks)
     return str(payload.get("name") or "Orchestrate")[:30], tasks  # an empty list means nothing left to do
 

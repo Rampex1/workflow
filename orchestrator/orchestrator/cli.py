@@ -52,6 +52,8 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument("--headless", action="store_true", help="run agents in the background, not in Rex panes")
             p.add_argument("--timeout", type=float, default=60, help="minutes per agent")
             p.add_argument("--ask", action="store_true", help="agents ask you before shell commands (default: each CLI's auto mode)")
+            p.add_argument("--review", choices=("auto", "all", "off"), default="auto",
+                           help="another vendor checks finished work: auto = medium+ tasks that change files")
     r = sub.add_parser("route")
     r.add_argument("skill")
     r.add_argument("complexity", choices=COMPLEXITIES)
@@ -162,7 +164,8 @@ def run_goal(goal: str, a, router: TaskRouter, workdir: Path) -> int:
     live = sys.stdout.isatty()
     with (Dashboard(plan, router.quota, router.usable, run_dir) if live else PlainLog()) as ui:
         results = run_plan(plan, router.quota, workdir, run_dir, dry_run=a.dry_run, max_workers=a.workers,
-                           timeout_s=a.timeout * 60, use_panes=panes, auto=not a.ask, ui=ui)
+                           timeout_s=a.timeout * 60, use_panes=panes, auto=not a.ask, ui=ui,
+                           router=router, review_mode=getattr(a, "review", "auto"))
     return 0 if all(x.status in ("success", "dry_run") for x in results.values()) else 1
 
 

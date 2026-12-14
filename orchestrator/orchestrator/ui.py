@@ -29,7 +29,9 @@ CLI = {  # display name, color (each vendor's brand-ish hue)
 }
 DIFFICULTY = {"low": "green", "medium": "yellow", "high": "dark_orange", "critical": "red"}
 ICON = {"waiting": ("○", "grey50"), "done": ("✓", "green"), "failed": ("✗", "red"),
-        "skipped": ("–", "grey50"), "cancelled": ("■", "yellow"), "dry_run": ("·", "cyan")}
+        "skipped": ("–", "grey50"), "cancelled": ("■", "yellow"), "dry_run": ("·", "cyan"),
+        "issues": ("⚠", "yellow")}
+ACTIVE = ("running", "reviewing")
 
 
 def short_model(model: str) -> str:
@@ -77,14 +79,17 @@ def rex_status(state: str, msg: str = "", progress: int | None = None, kind: str
 
 
 def show_plan(plan: TaskPlan) -> None:
-    t = Table(box=None, padding=(0, 2), show_edge=False, header_style="grey50")
-    for col in ("", "task", "kind", "goes to", "after"):
-        t.add_column(col, no_wrap=True, overflow="ellipsis")
+    t = Table(box=None, padding=(0, 1), show_edge=False, header_style="grey50")
+    for col, width in (("", 2), ("task", 14), ("kind", 8), ("goes to", 14), ("after", 5)):
+        t.add_column(col, no_wrap=True, overflow="ellipsis", min_width=width)
     num = {task.id: str(i) for i, task in enumerate(plan.tasks, 1)}
     for task in plan.tasks:
         r = task.routes[0] if task.routes else None
         kind = Text(f"{task.skill} ", style="grey62").append(task.complexity, style=DIFFICULTY[task.complexity])
-        t.add_row(Text(num[task.id], style="grey50"), Text(task.title, style="bold"), kind,
+        changes = ("read-only" if task.read_only else
+                   "may change anything (runs alone)" if task.writes in ([], ["."]) else "→ " + ", ".join(task.writes))
+        title = Text(task.title, style="bold").append(f"\n{changes}", style="grey42")
+        t.add_row(Text(num[task.id], style="grey50"), title, kind,
                   who(r.cli, r.model, r.effort) if r else Text("no model available", style="red"),
                   Text(", ".join(num[d] for d in task.depends_on), style="grey50"))
     console.print(Panel(t, title=f"[bold]{plan.name}[/]", title_align="left", border_style="grey35",
@@ -150,7 +155,8 @@ class Dashboard:
 
     def __init__(self, plan: TaskPlan, quota, usable: dict[str, bool], run_dir) -> None:
         self.plan, self.quota, self.usable, self.run_dir = plan, quota, usable, run_dir
-        self.rows = {t.id: {"status": "waiting", "route": None, "start": 0.0, "end": 0.0, "note": ""} for t in plan.tasks}
+        self.rows = {t.id: {"status": "waiting", "route": None, "reviewer": None, "start": 0.0, "end": 0.0, "note": ""}
+                     for t in plan.tasks}
         self.spinners = {t.id: Spinner("dots", style="cyan") for t in plan.tasks}
         self.events: deque[Text] = deque(maxlen=5)
         self.t0 = time.monotonic()
@@ -159,18 +165,33 @@ class Dashboard:
     # runner callbacks
     def started(self, tid: str, route: Route) -> None:
         row = self.rows[tid]
-        retry = row["route"] is not None
-        row.update(status="running", route=route, start=time.monotonic(), note="")
-        self.note(Text.assemble(("retrying " if retry else "started ", "grey50"), (tid, "bold"), " on ",
-                                who(route.cli, route.model)))
+        verb = "fixing " if row["status"] == "reviewing" else "retrying " if row["route"] is not None else "started "
+        row.update(status="running", route=route, start=row["start"] or time.monotonic(), note="")
+        self.note(Text.assemble((verb, "grey50"), (tid, "bold"), " on ", who(route.cli, route.model)))
         self._report()
+
+    def reviewing(self, tid: str, route: Route) -> None:
+        self.rows[tid].update(status="reviewing", reviewer=route)
+        self.note(Text.assemble(("reviewing ", "grey50"), (tid, "bold"), " on ", who(route.cli, route.model)))
+        self._report()
+
+    def reviewed(self, tid: str, review: str) -> None:
+        color = "green" if review in ("passed", "fixed after review") else "yellow"
+        self.note(Text.assemble((tid, "bold"), (f" review: {review}", color)))
 
     def finished(self, res: ExecutionResult) -> None:
         row = self.rows[res.task_id]
         cancelled = res.error.startswith("cancelled")
         status = "cancelled" if cancelled else "done" if res.status == "success" else res.status
+        if status == "done" and res.review.startswith("issues"):
+            status = "issues"
         row.update(status=status, end=time.monotonic())
-        row["note"] = summary_line(res.output) if res.status == "success" else res.error.splitlines()[0] if res.error else ""
+        if status == "issues":
+            row["note"] = res.review
+        elif res.status == "success":
+            row["note"] = ("✓ reviewed · " if res.review in ("passed", "fixed after review") else "") + summary_line(res.output)
+        else:
+            row["note"] = res.error.splitlines()[0] if res.error else ""
         icon, color = ICON[row["status"]]
         self.note(Text.assemble((f"{icon} ", color), (res.task_id, "bold"), (f" {row['status']}", color)))
         self._report()
@@ -180,8 +201,8 @@ class Dashboard:
         self.events.append(line.append_text(text if isinstance(text, Text) else Text(text, style="grey62")))
 
     def _report(self) -> None:
-        done = sum(r["status"] not in ("waiting", "running") for r in self.rows.values())
-        running = [tid for tid, r in self.rows.items() if r["status"] == "running"]
+        done = sum(r["status"] not in ("waiting", *ACTIVE) for r in self.rows.values())
+        running = [tid for tid, r in self.rows.items() if r["status"] in ACTIVE]
         rex_status("working", f"{self.plan.name}: {done}/{len(self.rows)} done" + (f", running {', '.join(running)}" if running else ""),
                    progress=round(100 * done / len(self.rows)))
 
@@ -189,7 +210,7 @@ class Dashboard:
     def __rich__(self) -> Group:
         now = time.monotonic()
         done = sum(r["status"] == "done" for r in self.rows.values())
-        ended = sum(r["status"] not in ("waiting", "running") for r in self.rows.values())
+        ended = sum(r["status"] not in ("waiting", *ACTIVE) for r in self.rows.values())
         t = Table(box=None, padding=(0, 2), show_edge=False, show_header=False, expand=True)
         t.add_column(width=2)
         t.add_column(ratio=3, no_wrap=True, overflow="ellipsis")
@@ -199,10 +220,13 @@ class Dashboard:
         for task in self.plan.tasks:
             r = self.rows[task.id]
             route = r["route"] or (task.routes[0] if task.routes else None)
-            if r["status"] == "running":
+            if r["status"] in ACTIVE:
                 icon = self.spinners[task.id]
                 timer = _clock(now - r["start"])
-                note = Text(f"in the {CLI[route.cli][0]} tab", style="grey50")
+                if r["status"] == "reviewing":
+                    note = Text("reviewing on ", style="grey50").append_text(who(r["reviewer"].cli, r["reviewer"].model))
+                else:
+                    note = Text(f"in the {CLI[route.cli][0]} tab", style="grey50")
             else:
                 sym, color = ICON[r["status"]]
                 icon = Text(sym, style=color)
@@ -211,7 +235,7 @@ class Dashboard:
                     waiting_on = [d for d in task.depends_on if self.rows[d]["status"] != "done"]
                     note = Text(f"waiting on {', '.join(waiting_on)}" if waiting_on else "queued", style="grey42")
                 else:
-                    note = Text(r["note"], style="grey62" if r["status"] == "done" else "red")
+                    note = Text(r["note"], style={"done": "grey62", "issues": "yellow"}.get(r["status"], "red"))
             title_style = "grey50" if r["status"] in ("waiting", "skipped") else "bold"
             t.add_row(icon, Text(task.title, style=title_style),
                       who(route.cli, route.model) if route else Text("no model", style="red"),
@@ -261,6 +285,12 @@ class PlainLog:
 
     def note(self, text):
         print(f"{time.strftime('%H:%M:%S')} {text}", flush=True)
+
+    def reviewing(self, tid, route):
+        print(f"{time.strftime('%H:%M:%S')} reviewing {tid} on {route.cli}/{route.model}", flush=True)
+
+    def reviewed(self, tid, review):
+        print(f"{time.strftime('%H:%M:%S')} {tid} review: {review}", flush=True)
 
     def __enter__(self):
         return self

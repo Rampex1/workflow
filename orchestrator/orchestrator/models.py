@@ -41,6 +41,7 @@ class TaskNode:
     prompt: str
     depends_on: list[str] = field(default_factory=list)
     read_only: bool = False
+    writes: list[str] = field(default_factory=lambda: ["."])  # files/folders it may change; "." = anything
     routes: list[Route] = field(default_factory=list)
 
 
@@ -65,6 +66,7 @@ class ExecutionResult:
     error: str = ""
     duration_s: float = 0.0
     command: list[str] = field(default_factory=list)
+    review: str = ""  # "", "passed", "fixed after review", "issues left: ...", "not reviewed: ..."
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

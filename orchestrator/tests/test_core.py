@@ -98,3 +98,62 @@ def test_dashboard_note_skips_markdown_headings():
     from orchestrator.ui import short_model, summary_line
     assert summary_line("# Haiku Task Report\n\n- Wrote haiku.txt with 3 lines.\n") == "Wrote haiku.txt with 3 lines."
     assert [short_model(m) for m in ("gpt-6.2-sol", "gemini-4-hydrogen", "haiku")] == ["6.2 Sol", "4 Hydrogen", "Haiku"]
+
+
+def test_write_sets_overlap_by_file_and_folder():
+    from orchestrator.runner import overlaps
+    assert overlaps(["assets/"], ["./assets/thumb.png"])
+    assert overlaps(["."], ["SCRIPT.md"])  # "." = whole project
+    assert not overlaps(["SCRIPT.md"], ["assets/"])
+    assert not overlaps([], ["."])  # read-only tasks write nothing
+    assert not overlaps([".gitignore"], ["gitignore.md"])
+
+
+def _fake_run(monkeypatch, tmp_path, verdicts, tasks):
+    """Run a plan headlessly with a fake `execute`: tasks sleep briefly, reviews pop `verdicts`."""
+    import threading
+    import time as _t
+    from orchestrator import runner
+    from orchestrator.models import ExecutionResult, Route, TaskPlan
+    log, active, peak, lock = [], set(), [0], threading.Lock()
+
+    def fake_execute(task_id, cli, model, prompt, workdir, **kw):
+        if task_id.endswith("-review"):
+            return ExecutionResult(task_id, cli, model, "success", output=json.dumps(verdicts.pop(0)))
+        with lock:
+            active.add(task_id); peak[0] = max(peak[0], len(active)); log.append((task_id, cli, prompt))
+        _t.sleep(0.05)
+        with lock:
+            active.discard(task_id)
+        return ExecutionResult(task_id, cli, model, "success", output=f"did {task_id}")
+
+    class Router:
+        quota = QuotaStore(tmp_path / "q.json")
+        def route(self, skill, complexity):
+            return [Route("claude", "opus", "opus", "high", 9), Route("codex", "sol", "sol", "high", 8)]
+
+    monkeypatch.setattr(runner, "execute", fake_execute)
+    monkeypatch.setattr(Router.quota, "refresh_live", lambda *a, **k: None)  # never read the real accounts
+    for t in tasks:
+        t.routes = [Route("codex", "sol", "sol", "medium", 5)]
+    res = runner.run_plan(TaskPlan("g", "n", "test", tasks), Router.quota, tmp_path, tmp_path / "run",
+                          router=Router(), review_mode="auto")
+    return res, log, peak[0]
+
+
+def test_review_sends_work_back_once_then_passes(monkeypatch, tmp_path):
+    task = TaskNode("script", "Write script", "writing", "high", "Write SCRIPT.md", writes=["SCRIPT.md"])
+    verdicts = [{"verdict": "fail", "problems": ["intro is missing"], "summary": ""},
+                {"verdict": "pass", "problems": [], "summary": ""}]
+    res, log, _ = _fake_run(monkeypatch, tmp_path, verdicts, [task])
+    assert res["script"].review == "fixed after review"
+    assert len(log) == 2 and "intro is missing" in log[1][2]  # the fix attempt got the reviewer's notes
+    assert (tmp_path / "run" / "script.review0.json").exists()
+
+
+def test_tasks_writing_the_same_files_never_run_together(monkeypatch, tmp_path):
+    t = lambda i, w: TaskNode(i, i, "coding", "low", "p", writes=w)
+    _, _, peak = _fake_run(monkeypatch, tmp_path, [], [t("a", ["cards.html"]), t("b", ["cards.html"])])
+    assert peak == 1
+    _, _, peak = _fake_run(monkeypatch, tmp_path, [], [t("c", ["RULES.md"]), t("d", ["SPIRITS.md"])])
+    assert peak == 2  # different files: parallel

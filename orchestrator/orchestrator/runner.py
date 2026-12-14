@@ -1,18 +1,56 @@
-"""Run a TaskPlan: each task starts as soon as its dependencies finish, falling back across routes."""
+"""Run a TaskPlan.
+
+- A task starts once its dependencies finish and no running task writes to the same files.
+- Each task falls back across routes when a model fails or hits its limit.
+- Finished work is checked by a reviewer from another vendor; on a fail, the agent gets one fix attempt.
+"""
 
 from __future__ import annotations
 
 import json
+import re
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
 from .adapters import execute
-from .models import ExecutionResult, TaskNode, TaskPlan
+from .models import ExecutionResult, Route, TaskNode, TaskPlan
 from .panes import CANCELLED, RexPanes
 from .planner import waves
 from .quota import REFRESH_EVERY_S, QuotaStore, is_rate_limit_error
 
 CONTEXT_CHARS = 1500  # per upstream task; the full report stays on disk for agents that need it
+FIX_ROUNDS = 1  # after a failed review: one fix attempt, then a second review
+
+REVIEW_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "verdict": {"type": "string", "enum": ["pass", "fail"]},
+        "problems": {"type": "array", "items": {"type": "string"}},
+        "summary": {"type": "string"},
+    },
+    "required": ["verdict", "problems", "summary"],
+    "additionalProperties": False,
+}
+
+REVIEW_PROMPT = """You are reviewing work another AI agent just finished. Do not change any files.
+
+## The task it was given
+{task}
+
+## Its report
+{report}
+
+Check the actual files in the working directory ({files}); don't trust the report. Fail the work only for
+problems that matter: requirements missed, broken or wrong output, bugs, content that doesn't do what the
+task asked. Not for style or taste. Each problem should say what is wrong and where, so it can be fixed.
+Return verdict "pass" if the work is acceptable as it is."""
+
+FIX_NOTE = """
+
+## A reviewer checked an earlier attempt at this task and found problems
+{problems}
+
+The earlier attempt's files are already in place. Fix these problems; change only what's needed."""
 
 
 def _context(node: TaskNode, results: dict[str, ExecutionResult], run_dir: Path) -> str:
@@ -25,46 +63,135 @@ def _context(node: TaskNode, results: dict[str, ExecutionResult], run_dir: Path)
     return "\n\n## Context from earlier tasks\n" + "\n\n".join(blocks) if blocks else ""
 
 
-def _run_node(node, results, quota: QuotaStore, workdir, run_dir, dry_run, timeout_s, panes, ui) -> ExecutionResult:
-    errors = []
-    if not dry_run:
-        quota.refresh_live(REFRESH_EVERY_S)  # a tool may have crossed its stop limit since the run began
-    for r in node.routes:
-        if not dry_run and quota.remaining(r.cli) <= 0:
-            continue  # at its stop limit (or out): leave the rest for the user
-        prompt = r.prompt_prefix + node.prompt + _context(node, results, run_dir)
-        ui.started(node.id, r)
-        if panes and not dry_run:
-            res = panes.execute(node.id, r.cli, r.model, r.effort, prompt, node.read_only,
-                                run_dir / f"{node.id}.md", timeout_s)
-        else:
-            res = execute(node.id, r.cli, r.model, prompt, workdir, effort=r.effort,
-                          read_only=node.read_only, timeout_s=timeout_s, dry_run=dry_run)
-            if res.status == "success":
-                (run_dir / f"{node.id}.md").write_text(res.output)
-        if res.status != "failed":
+def _norm(path: str) -> str:
+    p = path.strip()
+    while p.startswith("./"):
+        p = p[2:]
+    return "" if p in ("", ".", "*") else p.rstrip("/")
+
+
+def overlaps(a: list[str], b: list[str]) -> bool:
+    """Do two write sets touch the same files? "." (or "") means the whole project."""
+    for x in map(_norm, a):
+        for y in map(_norm, b):
+            if not x or not y or x == y or x.startswith(y + "/") or y.startswith(x + "/"):
+                return True
+    return False
+
+
+def _files_note(node: TaskNode) -> str:
+    if node.read_only or not node.writes or "" in map(_norm, node.writes):
+        return ""
+    return ("\n\nFiles you own in this task: " + ", ".join(node.writes) + ". Other agents may be working on "
+            "other files at the same time, so change only these. If you must change another file, say so in your report.")
+
+
+class _Run:
+    def __init__(self, quota, workdir, run_dir, dry_run, timeout_s, panes, ui, router, review_mode):
+        self.quota, self.workdir, self.run_dir = quota, workdir, run_dir
+        self.dry_run, self.timeout_s, self.panes, self.ui = dry_run, timeout_s, panes, ui
+        self.router, self.review_mode = router, review_mode
+
+    def attempt(self, node: TaskNode, routes: list[Route], prompt: str) -> ExecutionResult:
+        """Try routes in order until one succeeds."""
+        errors = []
+        for r in routes:
+            if not self.dry_run and self.quota.remaining(r.cli) <= 0:
+                continue  # at its stop limit (or out): leave the rest for the user
+            self.ui.started(node.id, r)
+            if self.panes and not self.dry_run:
+                res = self.panes.execute(node.id, r.cli, r.model, r.effort, r.prompt_prefix + prompt, node.read_only,
+                                         self.run_dir / f"{node.id}.md", self.timeout_s)
+            else:
+                res = execute(node.id, r.cli, r.model, r.prompt_prefix + prompt, self.workdir, effort=r.effort,
+                              read_only=node.read_only, timeout_s=self.timeout_s, dry_run=self.dry_run)
+                if res.status == "success":
+                    (self.run_dir / f"{node.id}.md").write_text(res.output)
+            if res.status != "failed":
+                return res
+            errors.append(f"{r.cli}/{r.model}: {res.error[:300]}")
+            self.ui.note(f"{node.id} failed on {r.cli}/{r.model}: {res.error.splitlines()[0][:120] if res.error else ''}")
+            if res.error.startswith(CANCELLED):
+                return res
+            if is_rate_limit_error(res.error):
+                self.quota.mark_exhausted(r.cli, res.error)
+        return ExecutionResult(node.id, "none", "none", "failed",
+                               error="\n".join(errors) or "no route available (quota spent or no capable model)")
+
+    def wants_review(self, node: TaskNode, res: ExecutionResult) -> bool:
+        if self.router is None or self.dry_run or res.status != "success" or node.read_only:
+            return False
+        return self.review_mode == "all" or (self.review_mode == "auto" and node.complexity != "low")
+
+    def review(self, node: TaskNode, res: ExecutionResult, round_: int) -> dict | None:
+        """Ask another vendor (else another model) to check the work. None = nobody could review."""
+        ranked = self.router.route("review", node.complexity)
+        routes = [r for r in ranked if r.cli != res.cli] or [r for r in ranked if r.model != res.model]
+        prompt = REVIEW_PROMPT.format(task=node.prompt, report=res.output.strip()[:4000],
+                                      files=", ".join(node.writes) if node.writes != ["."] else "anything it changed")
+        for r in routes[:2]:
+            if self.quota.remaining(r.cli) <= 0:
+                continue
+            self.ui.reviewing(node.id, r)
+            out = execute(f"{node.id}-review", r.cli, r.model, prompt, self.workdir, effort=r.effort,
+                          read_only=True, schema=REVIEW_SCHEMA, timeout_s=min(self.timeout_s, 900))
+            if out.status != "success":
+                if is_rate_limit_error(out.error):
+                    self.quota.mark_exhausted(r.cli, out.error)
+                continue
+            try:
+                verdict = json.loads(re.search(r"\{.*\}", out.output, re.DOTALL).group(0))
+            except (AttributeError, json.JSONDecodeError):
+                continue
+            verdict["reviewer"] = f"{r.cli}/{r.model}"
+            (self.run_dir / f"{node.id}.review{round_}.json").write_text(json.dumps(verdict, indent=2))
+            return verdict
+        return None
+
+    def run_node(self, node: TaskNode, results: dict[str, ExecutionResult]) -> ExecutionResult:
+        if not self.dry_run:
+            self.quota.refresh_live(REFRESH_EVERY_S)  # a tool may have crossed its stop limit since the run began
+        prompt = node.prompt + _files_note(node) + _context(node, results, self.run_dir)
+        res = self.attempt(node, node.routes, prompt)
+        if not self.wants_review(node, res):
             return res
-        errors.append(f"{r.cli}/{r.model}: {res.error[:300]}")
-        ui.note(f"{node.id} failed on {r.cli}/{r.model}: {res.error.splitlines()[0][:120] if res.error else ''}")
-        if res.error.startswith(CANCELLED):
-            return res
-        if is_rate_limit_error(res.error):
-            quota.mark_exhausted(r.cli, res.error)
-    return ExecutionResult(node.id, "none", "none", "failed",
-                           error="\n".join(errors) or "no route available (quota spent or no capable model)")
+        for round_ in range(FIX_ROUNDS + 1):
+            verdict = self.review(node, res, round_)
+            if verdict is None:
+                res.review = "not reviewed: no other model had quota"
+                break
+            problems = [p for p in verdict.get("problems", []) if p.strip()]
+            if verdict.get("verdict") == "pass":
+                res.review = "passed" if round_ == 0 else "fixed after review"
+                break
+            if round_ == FIX_ROUNDS:
+                res.review = f"issues left: {'; '.join(problems)[:300]}"
+                break
+            self.ui.note(f"{node.id}: reviewer found {len(problems)} problem(s); sending it back for a fix")
+            same = [r for r in node.routes if r.cli == res.cli and r.model == res.model]
+            fixed = self.attempt(node, same or node.routes,
+                                 prompt + FIX_NOTE.format(problems="\n".join(f"- {p}" for p in problems)))
+            if fixed.status != "success":
+                res.review = f"issues left (fix attempt failed): {'; '.join(problems)[:250]}"
+                break
+            res = fixed
+        self.ui.reviewed(node.id, res.review)
+        return res
 
 
 def run_plan(plan: TaskPlan, quota: QuotaStore, workdir: Path, run_dir: Path, *, dry_run=False,
-             max_workers=4, timeout_s=3600.0, use_panes=False, auto=True, ui=None) -> dict[str, ExecutionResult]:
+             max_workers=4, timeout_s=3600.0, use_panes=False, auto=True, ui=None, router=None,
+             review_mode="auto") -> dict[str, ExecutionResult]:
     from .ui import PlainLog
     ui = ui or PlainLog()
     waves(plan.tasks)  # validate
     run_dir.mkdir(parents=True, exist_ok=True)
     (run_dir / "plan.json").write_text(json.dumps(plan.to_dict(), indent=2))
-    panes = RexPanes(plan.name, workdir, auto) if use_panes else None
+    run = _Run(quota, workdir, run_dir, dry_run, timeout_s,
+               RexPanes(plan.name, workdir, auto) if use_panes else None, ui, router, review_mode)
     pending = {t.id: t for t in plan.tasks}
     results: dict[str, ExecutionResult] = {}
-    running = {}
+    running: dict = {}  # future -> task
     # Not a `with` block: on Ctrl-C we return at once and let the watcher threads finish closing panes.
     pool = ThreadPoolExecutor(max_workers=max_workers)
     try:
@@ -77,20 +204,19 @@ def run_plan(plan: TaskPlan, quota: QuotaStore, workdir: Path, run_dir: Path, *,
                     results[tid] = ExecutionResult(tid, "none", "none", "skipped", error="an upstream task failed")
                     ui.finished(results[tid])
                     del pending[tid]
-                elif all(deps):
-                    running[pool.submit(_run_node, node, results, quota, workdir, run_dir,
-                                        dry_run, timeout_s, panes, ui)] = tid
+                elif all(deps) and not any(overlaps(node.writes, other.writes) for other in running.values()):
+                    running[pool.submit(run.run_node, node, results)] = node
                     del pending[tid]
             if not running:
                 continue  # everything left was just skipped
             done, _ = wait(running, return_when=FIRST_COMPLETED)
             for fut in done:
-                tid = running.pop(fut)
+                node = running.pop(fut)
                 try:
                     res = fut.result()
                 except Exception as exc:  # a crashed worker fails its task, not the whole run
-                    res = ExecutionResult(tid, "none", "none", "failed", error=f"orchestrator error: {exc!r}")
-                results[tid] = res
+                    res = ExecutionResult(node.id, "none", "none", "failed", error=f"orchestrator error: {exc!r}")
+                results[node.id] = res
                 _save(run_dir, results)  # after every task, so a closed run can be resumed
                 ui.finished(res)
     except KeyboardInterrupt:
