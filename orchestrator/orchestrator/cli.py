@@ -14,7 +14,7 @@ from .quota import QuotaStore
 from .resume import follow_up_context, resume_context
 from . import trust
 from .ui import Dashboard, PlainLog, banner, console, rex_status, show_plan
-from .router import TaskRouter, load_models
+from .router import Outcomes, TaskRouter, load_models
 from .runner import run_plan
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -29,7 +29,7 @@ def _router(refresh: bool = True) -> TaskRouter:
     quota = QuotaStore(STATE / "quota.json", {k: float(v) for k, v in limits.items() if k in ("session", "weekly")})
     if refresh:
         quota.refresh_live()
-    return TaskRouter(load_models(MODELS), quota)
+    return TaskRouter(load_models(MODELS), quota, outcomes=Outcomes(STATE / "outcomes.json"))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -68,6 +68,12 @@ def main(argv: list[str] | None = None) -> int:
         for m in load_models(MODELS):
             top = sorted(m.skills.items(), key=lambda kv: -kv[1])[:4]
             print(f"{m.id:<22} {m.cli:<7} cost {m.cost}  " + ", ".join(f"{k} {v:g}" for k, v in top))
+        o = Outcomes(STATE / "outcomes.json")
+        if o.data:
+            print("\nLearned from past runs (score nudge, results):")
+            for key, e in sorted(o.data.items()):
+                model_id, skill = key.split("|")
+                print(f"  {model_id:<22} {skill:<10} {o.adjust(model_id, skill):+.2f}  ({e['n']})")
         return 0
 
     if a.cmd == "quota":

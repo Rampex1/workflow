@@ -67,6 +67,7 @@ class ExecutionResult:
     duration_s: float = 0.0
     command: list[str] = field(default_factory=list)
     review: str = ""  # "", "passed", "fixed after review", "issues left: ...", "not reviewed: ..."
+    model_id: str = ""  # the models.json entry that did it (several can share a CLI model)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

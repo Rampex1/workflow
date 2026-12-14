@@ -45,6 +45,11 @@ problems that matter: requirements missed, broken or wrong output, bugs, content
 task asked. Not for style or taste. Each problem should say what is wrong and where, so it can be fixed.
 Return verdict "pass" if the work is acceptable as it is."""
 
+FAIL_NOTE = """
+
+If you could not do this task (a tool errored, something is missing), begin your report or reply with
+"FAILED:" and the reason, so the orchestrator can hand it to another model."""
+
 FIX_NOTE = """
 
 ## A reviewer checked an earlier attempt at this task and found problems
@@ -108,8 +113,14 @@ class _Run:
                               read_only=node.read_only, timeout_s=self.timeout_s, dry_run=self.dry_run)
                 if res.status == "success":
                     (self.run_dir / f"{node.id}.md").write_text(res.output)
+            res.model_id = r.model_id
+            first = res.output.lstrip().splitlines()[0] if res.output.strip() else ""
+            if res.status == "success" and first.upper().startswith("FAILED"):
+                res.status, res.error = "failed", first
             if res.status != "failed":
                 return res
+            if self.router and not res.error.startswith(CANCELLED) and not is_rate_limit_error(res.error):
+                self.router.outcomes.record(r.model_id, node.skill, "failed")
             errors.append(f"{r.cli}/{r.model}: {res.error[:300]}")
             self.ui.note(f"{node.id} failed on {r.cli}/{r.model}: {res.error.splitlines()[0][:120] if res.error else ''}")
             if res.error.startswith(CANCELLED):
@@ -150,9 +161,17 @@ class _Run:
         return None
 
     def run_node(self, node: TaskNode, results: dict[str, ExecutionResult]) -> ExecutionResult:
+        res = self._run_node(node, results)
+        if self.router and res.status == "success" and res.model_id:
+            outcome = ("passed" if res.review == "passed" else "fixed after review" if res.review == "fixed after review"
+                       else "issues left" if res.review.startswith("issues") else "unreviewed")
+            self.router.outcomes.record(res.model_id, node.skill, outcome)
+        return res
+
+    def _run_node(self, node: TaskNode, results: dict[str, ExecutionResult]) -> ExecutionResult:
         if not self.dry_run:
             self.quota.refresh_live(REFRESH_EVERY_S)  # a tool may have crossed its stop limit since the run began
-        prompt = node.prompt + _files_note(node) + _context(node, results, self.run_dir)
+        prompt = node.prompt + _files_note(node) + FAIL_NOTE + _context(node, results, self.run_dir)
         res = self.attempt(node, node.routes, prompt)
         if not self.wants_review(node, res):
             return res
@@ -169,7 +188,7 @@ class _Run:
                 res.review = f"issues left: {'; '.join(problems)[:300]}"
                 break
             self.ui.note(f"{node.id}: reviewer found {len(problems)} problem(s); sending it back for a fix")
-            same = [r for r in node.routes if r.cli == res.cli and r.model == res.model]
+            same = [r for r in node.routes if r.model_id == res.model_id]
             fixed = self.attempt(node, same or node.routes,
                                  prompt + FIX_NOTE.format(problems="\n".join(f"- {p}" for p in problems)))
             if fixed.status != "success":

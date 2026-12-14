@@ -35,6 +35,13 @@
       "sources": ["https://arena.ai/leaderboard/text-to-image", "https://openai.com/index/introducing-chatgpt-images-2-5/"]
     },
     {
+      "id": "agy-image", "cli": "agy", "arg": "gemini-4-hydrogen", "cost": 2,
+      "skills": {"image": 6},
+      "prompt_prefix": "Use your generate_image tool for this. Save every image as a file in the working directory under ./assets/ and reply with the file paths and a one-line description of each. If generate_image errors, don't draw the image another way (SVG, code, ASCII): stop and report FAILED.\n\n",
+      "notes": "Fallback image route through Antigravity's built-in generate_image tool, so image tasks aren't stuck while Codex is paused. UNVERIFIED: on 2026-12-14 generate_image returned HTTP 500 (INTERNAL) on every try with the free Starter account; forum reports show 500s across Antigravity and 429s for image quota on some plans. Scored below codex-image; failures lower it further through the learned track record.",
+      "sources": ["https://discuss.ai.google.dev/t/persistent-429-rate-limit-exceeded-when-using-generate-image-with-gemini-3.1-flash-image-in-google-antigravity-2-11-0/179942"]
+    },
+    {
       "id": "claude-fable-5-2", "cli": "claude", "arg": "fable", "cost": 5,
       "skills": {"planning": 10, "research": 9.5, "writing": 9.5, "coding": 9.5, "frontend": 8.5, "debugging": 10, "review": 9.5, "data": 9},
       "notes": "$8/$40, ~$26.54 per AA task. AA index 65 (#1). TB4.1 61.6% (AA). WebDev 1817, text Elo 1502. Anthropic recommends Opus 5.5 for daily coding; save Fable for the hardest work.",

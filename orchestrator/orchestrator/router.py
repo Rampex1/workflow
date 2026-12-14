@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import threading
 from pathlib import Path
 
 from .models import Complexity, ModelProfile, Route
@@ -16,6 +17,35 @@ MIN_SKILL = {"low": 3, "medium": 5, "high": 7, "critical": 8}
 GOOD_ENOUGH = {"low": 6, "medium": 8, "high": 10, "critical": 10}  # skill above this earns nothing extra
 EFFORT = {"low": "low", "medium": "medium", "high": "high", "critical": "xhigh"}
 LOW_QUOTA_PCT = 25.0  # below this, only critical work may use the CLI without penalty
+LEARN_MAX = 2.0  # most a model's track record can move its score, either way
+LEARN_PRIOR = 5  # results it takes before the track record counts half
+# How much each result says about a model's fit for a skill (+ good, - bad)
+OUTCOME = {"passed": 1.0, "unreviewed": 0.3, "fixed after review": -0.5, "issues left": -1.0, "failed": -1.0}
+
+
+class Outcomes:
+    """Each model's track record per skill, from finished tasks: {"model_id|skill": {"n": runs, "sum": points}}."""
+
+    def __init__(self, path: Path | None = None) -> None:
+        self.path = path
+        self._lock = threading.Lock()
+        self.data: dict[str, dict] = json.loads(path.read_text()) if path and path.exists() else {}
+
+    def record(self, model_id: str, skill: str, outcome: str) -> None:
+        with self._lock:
+            e = self.data.setdefault(f"{model_id}|{skill}", {"n": 0, "sum": 0.0})
+            e["n"] += 1
+            e["sum"] = round(e["sum"] + OUTCOME[outcome], 2)
+            if self.path:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                self.path.write_text(json.dumps(self.data, indent=1, sort_keys=True) + "\n")
+
+    def adjust(self, model_id: str, skill: str) -> float:
+        """Score nudge from the track record: up to ±LEARN_MAX, small until there are a few results."""
+        e = self.data.get(f"{model_id}|{skill}")
+        if not e:
+            return 0.0
+        return round(max(-LEARN_MAX, min(LEARN_MAX, 2 * LEARN_MAX * e["sum"] / (e["n"] + LEARN_PRIOR))), 2)
 
 
 def load_models(path: Path) -> list[ModelProfile]:
@@ -30,9 +60,11 @@ def cli_usable(cli: str) -> bool:
 
 
 class TaskRouter:
-    def __init__(self, models: list[ModelProfile], quota: QuotaStore, usable=cli_usable) -> None:
+    def __init__(self, models: list[ModelProfile], quota: QuotaStore, usable=cli_usable,
+                 outcomes: Outcomes | None = None) -> None:
         self.models = models
         self.quota = quota
+        self.outcomes = outcomes or Outcomes()
         self.usable = {cli: usable(cli) for cli in {m.cli for m in models}}
 
     def skills(self) -> list[str]:
@@ -46,7 +78,8 @@ class TaskRouter:
             left = self.quota.remaining(m.cli)
             if not self.usable[m.cli] or fit < MIN_SKILL[complexity] or left <= 0:
                 continue
-            score = min(fit, GOOD_ENOUGH[complexity]) - COST_WEIGHT[complexity] * m.cost
+            score = (min(fit, GOOD_ENOUGH[complexity]) - COST_WEIGHT[complexity] * m.cost
+                     + self.outcomes.adjust(m.id, skill))
             if left < LOW_QUOTA_PCT and complexity != "critical":
                 score -= 3.0
             effort = EFFORT[complexity] if m.efforts else ""

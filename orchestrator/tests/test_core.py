@@ -127,8 +127,11 @@ def _fake_run(monkeypatch, tmp_path, verdicts, tasks):
             active.discard(task_id)
         return ExecutionResult(task_id, cli, model, "success", output=f"did {task_id}")
 
+    from orchestrator.router import Outcomes
+
     class Router:
         quota = QuotaStore(tmp_path / "q.json")
+        outcomes = Outcomes()
         def route(self, skill, complexity):
             return [Route("claude", "opus", "opus", "high", 9), Route("codex", "sol", "sol", "high", 8)]
 
@@ -206,3 +209,42 @@ def test_quota_spent_by_a_run(tmp_path):
     q.data["codex"]["windows"] = [{"kind": "session", "used": 4}]  # the 5h window reset mid-run
     assert q.spent_since(before) == {"claude": {"session": 3.5, "weekly": 1.0}, "codex": {"session": 4.0}}
     assert q.spent_since(q.used()) == {}
+
+
+def test_track_record_nudges_routing(tmp_path):
+    from orchestrator.router import Outcomes
+    o = Outcomes(tmp_path / "outcomes.json")
+    assert o.adjust("m", "image") == 0
+    for _ in range(3):
+        o.record("m", "image", "failed")
+    assert -2 <= o.adjust("m", "image") < -1  # 3 failures: a strong nudge down, not the full 2 yet
+    for _ in range(50):
+        o.record("m", "image", "passed")
+    assert o.adjust("m", "image") == 2  # capped
+    assert Outcomes(tmp_path / "outcomes.json").data == o.data  # saved
+
+
+def test_failed_report_falls_back_and_is_recorded(monkeypatch, tmp_path):
+    from orchestrator import runner
+    from orchestrator.models import ExecutionResult, Route, TaskPlan
+    from orchestrator.router import Outcomes
+
+    def fake_execute(task_id, cli, model, prompt, workdir, **kw):
+        out = "FAILED: generate_image returned HTTP 500" if cli == "agy" else "Saved assets/leaf.png"
+        return ExecutionResult(task_id, cli, model, "success", output=out)
+
+    class Router:
+        outcomes = Outcomes()
+        def route(self, skill, complexity):
+            return []
+
+    q = QuotaStore(tmp_path / "q.json")
+    monkeypatch.setattr(q, "refresh_live", lambda *a, **k: None)
+    monkeypatch.setattr(runner, "execute", fake_execute)
+    task = TaskNode("leaf", "Leaf icon", "image", "low", "Draw a leaf", writes=["assets/"],
+                    routes=[Route("agy", "gemini-4-hydrogen", "agy-image", "low", 2),
+                            Route("codex", "gpt-6.2-sol", "codex-image", "low", 0)])
+    res = runner.run_plan(TaskPlan("g", "n", "test", [task]), q, tmp_path, tmp_path / "run", router=Router())
+    assert res["leaf"].status == "success" and res["leaf"].model_id == "codex-image"
+    assert Router.outcomes.data == {"agy-image|image": {"n": 1, "sum": -1.0},
+                                    "codex-image|image": {"n": 1, "sum": 0.3}}
