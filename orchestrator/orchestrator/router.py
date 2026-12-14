@@ -20,7 +20,8 @@ LOW_QUOTA_PCT = 25.0  # below this, only critical work may use the CLI without p
 LEARN_MAX = 2.0  # most a model's track record can move its score, either way
 LEARN_PRIOR = 5  # results it takes before the track record counts half
 # How much each result says about a model's fit for a skill (+ good, - bad)
-OUTCOME = {"passed": 1.0, "unreviewed": 0.3, "fixed after review": -0.5, "issues left": -1.0, "failed": -1.0}
+OUTCOME = {"passed": 1.0, "unreviewed": 0.3, "fixed after review": -0.5, "issues left": -1.0, "failed": -1.0,
+           "good": 1.0, "bad": -1.5}  # good/bad: your own rating, which outweighs a reviewer's
 
 
 class Outcomes:

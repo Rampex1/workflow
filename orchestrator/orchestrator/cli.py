@@ -199,6 +199,8 @@ def prompt_loop(a, workdir: Path, first: str | None = None) -> int:
                 console.print(board)
             elif line.split()[:1] == ["stop"]:
                 _stop(line, board)
+            elif line.split()[:1] in (["good"], ["bad"]):
+                _rate(line, board, router)
             elif line.endswith("?"):
                 threading.Thread(target=_answer, args=(line, workdir, board), daemon=True).start()
             else:
@@ -258,12 +260,13 @@ def _job(job: dict, goal: str, plan_file, a, workdir: Path, board: Board, claims
                          board=board, title=f"{n} · {plan.name}", ref=str(n))
         job["dash"], job["state"] = dash, "running"
         board.report()
-        run_plan(plan, router.quota, workdir, run_dir, max_workers=a.workers, timeout_s=a.timeout * 60,
+        job["results"] = run_plan(plan, router.quota, workdir, run_dir, max_workers=a.workers, timeout_s=a.timeout * 60,
                  use_panes=in_rex() and not a.headless, auto=not a.ask, ui=dash, router=router,
                  review_mode=a.review, claims=claims, stop=job["stop"], external=board.results)
         failed, msg = dash.outcome()
         job["state"] = "stopped" if job["stop"].is_set() else "failed" if failed else "done"
-        say(f"[{'yellow' if failed else 'green'}]{'⚠' if failed else '✓'} {n} · {msg}[/] [grey50]· {run_dir}[/]")
+        say(f"[{'yellow' if failed else 'green'}]{'⚠' if failed else '✓'} {n} · {msg}[/] [grey50]· {run_dir}"
+            f" · rate it: good / bad {n}[/]")
         if board.notify and time.monotonic() - dash.t0 >= PHONE_AFTER_S:
             phone(("⚠ " if failed else "✅ ") + msg)
     except Exception as exc:  # a broken run is reported, never takes the prompt down
@@ -292,6 +295,24 @@ def _stop(line: str, board: Board) -> None:
         return say("[grey50]Nothing to stop." + (f" Running: {', '.join(str(j['n']) for j in busy)}" if busy else "") + "[/]")
     job["stop"].set()
     say(f"[yellow]Stopping {job['n']}: closing its agents and skipping what hasn't started.[/]")
+
+
+def _rate(line: str, board: Board, router: TaskRouter) -> None:
+    """`good` / `bad` [run] [task]: your verdict on finished work, added to each model's track record."""
+    verdict, *rest = line.split()
+    done = [j for j in board.jobs if j.get("results")]
+    job = next((j for j in done if rest and str(j["n"]) == rest[0]), None) if rest else (done[-1] if done else None)
+    if not job:
+        return say("[grey50]No finished run to rate" + (f" with number {rest[0]}" if rest else "") + ".[/]")
+    skill = {t.id: t.skill for t in job["dash"].plan.tasks}
+    rated = [r for tid, r in job["results"].items()
+             if r.status == "success" and r.model_id and (len(rest) < 2 or tid == rest[1])]
+    if not rated:
+        return say(f"[grey50]Nothing in run {job['n']} to rate" + (f" called {rest[1]}" if len(rest) > 1 else "") + ".[/]")
+    for r in rated:
+        router.outcomes.record(r.model_id, skill[r.task_id], verdict)
+    say(f"[{'green' if verdict == 'good' else 'yellow'}]Noted: {verdict} for "
+        + ", ".join(f"{r.task_id} ({r.model_id})" for r in rated) + ". Routing takes it into account.[/]")
 
 
 def _answer(question: str, workdir: Path, board: Board) -> None:

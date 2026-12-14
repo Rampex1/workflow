@@ -123,8 +123,8 @@ def show_plan(plan: TaskPlan) -> None:
 def banner(text: str) -> None:
     console.print(Panel(Text.from_markup(
         f"{text}\n[grey50]Type a goal and keep typing: each one runs in the background, side by side.\n"
-        "End with [bold]?[/] to ask about the work · Enter continues the last run · "
-        "[bold]status[/] · [bold]stop[/] \\[n] · [bold]quota[/] · [bold]exit[/][/]"),
+        "End with [bold]?[/] to ask about the work · Enter continues the last run · [bold]status[/] · "
+        "[bold]stop[/] \\[n] · [bold]good[/]/[bold]bad[/] \\[n] \\[task] · [bold]quota[/] · [bold]exit[/][/]"),
                         title="[bold]orchestrate[/]", title_align="left", border_style="grey35", padding=(0, 2)))
 
 

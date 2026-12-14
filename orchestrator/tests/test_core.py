@@ -363,3 +363,33 @@ def test_task_waits_on_another_runs_task(monkeypatch, tmp_path):
 def test_plan_validation_accepts_other_runs_tasks():
     from orchestrator.planner import waves
     assert waves([TaskNode("hero", "h", "writing", "low", "p", depends_on=["1/rules"])]) == [["hero"]]
+
+
+def test_rating_a_run_feeds_the_track_record(monkeypatch, tmp_path):
+    from orchestrator.cli import _rate
+    from orchestrator.models import ExecutionResult, TaskPlan
+    from orchestrator.router import Outcomes
+    from orchestrator.ui import Board
+    import orchestrator.cli as cli
+    said = []
+    monkeypatch.setattr(cli, "say", said.append)
+    q = QuotaStore(tmp_path / "q.json")
+    board = Board(q, {})
+    plan = TaskPlan("g", "Cards", "t", [TaskNode("rules", "r", "writing", "low", "p"),
+                                        TaskNode("art", "a", "image", "low", "p")])
+
+    class Dash:
+        pass
+    d = Dash(); d.plan = plan
+    job = board.add("g"); job["dash"] = d
+    job["results"] = {"rules": ExecutionResult("rules", "claude", "sonnet", "success", model_id="claude-sonnet-5-5"),
+                      "art": ExecutionResult("art", "codex", "sol", "success", model_id="codex-image")}
+
+    class R:
+        outcomes = Outcomes()
+    _rate("bad 1 art", board, R)
+    assert R.outcomes.data == {"codex-image|image": {"n": 1, "sum": -1.5}}
+    _rate("good", board, R)
+    assert R.outcomes.data["claude-sonnet-5-5|writing"] == {"n": 1, "sum": 1.0}
+    _rate("good 7", board, R)
+    assert "No finished run to rate with number 7" in said[-1]
