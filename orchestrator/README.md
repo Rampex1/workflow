@@ -1,0 +1,63 @@
+# orchestrator
+
+Give it a goal; it splits the goal into tasks and hands each task to the best-value model across Claude Code, Codex and Antigravity: cheap models for easy work, strong ones where quality matters. Agents run side by side in Rex panes, another vendor reviews their work, and it learns which models do well.
+
+## Install
+
+```sh
+# from this folder (needs uv); editable, so changes here apply right away
+uv tool install --editable .
+```
+
+That puts `orchestrate` (and `orchestrator`, same thing) on your PATH. It drives the `claude`, `codex` and `agy` CLIs you're already logged into; any that's missing is skipped. Gemini CLI is used only if `GEMINI_API_KEY` is set.
+
+## Use
+
+In a project folder, in a Rex pane:
+
+```sh
+orchestrate                         # continue the last run, or find the next work in the repo
+orchestrate "make a YouTube video about black holes: script, thumbnail, description"
+```
+
+You get a prompt, `›`, with a live board in a pane above it. The prompt never waits on the work: each goal is planned and run in the background, so you can keep typing while agents work.
+
+| At the prompt | Does |
+|---|---|
+| a goal | plans it and starts it right away, side by side with what's running |
+| a question ending in `?` | a quick answer from a cheap model that sees what's running ("how's the script going?") |
+| Enter | continues the last run (or finds the next work) |
+| `v` | push-to-talk: speak, press Enter, and your words wait at the prompt to edit or send |
+| `status` | the board, printed here |
+| `stop` / `stop 2` | stops the newest run / run 2: closes its agents, skips what hasn't started |
+| `good` / `bad` [run] [task] | rates finished work (`bad 2 thumbnail`); routing learns from it |
+| `quota` | each tool's usage and how much is left before its stop limit |
+| `exit` | leaves (asks again if runs are still going) |
+
+Each tool gets its own tab, named after the plan ("YouTube Video (Codex)"), with one pane per agent; panes close as agents finish. A new goal is planned knowing what's already running: it won't redo that work, can wait for a running task it needs (say, the script before the thumbnail), and tasks from different runs never change the same files at once.
+
+**Voice.** Speak instead of typing: `v` records with your Mac's mic and [whisper.cpp](https://github.com/ggml-org/whisper.cpp) transcribes on this Mac, nothing goes to the cloud. One-time setup: `brew install whisper-cpp` and the model (`v` tells you the exact command if it's missing); macOS asks once to let Rex use the microphone. `ORCHESTRATE_MIC=1` picks another input (numbers from `ffmpeg -f avfoundation -list_devices true -i ""`). macOS Dictation (fn twice) works at the prompt too.
+
+**When an agent needs you** (a permission, a question, a login, or it stopped without finishing), its task shows `?` with what it asked, the orchestrator's tab turns to waiting in Rex's sidebar, and your phone gets a message through the [`/notify`](../claude/README.md#phone-notifications) Telegram bot (`--no-phone` to turn off). Runs of 5+ minutes also message when they end.
+
+Other commands: `orchestrate plan "goal"` (plan only), `orchestrate quota`, `orchestrate models` (the scores, plus what it has learned), `orchestrate route coding high` (which model would get it). Run `orchestrate run --help` for options: `--review auto|all|off`, `--ask` (agents ask before shell commands), `--headless` (no panes, for scripts), `--workers`, `--timeout`, `--plan-file`, `--dry-run`.
+
+## How it decides
+
+- **Routing.** `config/models.json` scores each model 0-10 per kind of work (planning, research, writing, coding, frontend, debugging, review, data, image), from public benchmarks where they exist and judgment where they don't (each entry cites its sources), plus a cost from 1 to 5. Easy tasks weigh cost heavily and stop rewarding skill past "good enough"; critical tasks ignore cost.
+- **Quota.** Live usage comes from each tool (Codex's session logs, `agy usage`, Claude's status line). A tool is paused at 80% of its 5-hour window or 90% of its week, so the rest stays yours; change that under `limits` in `models.json`. Below 25% left, a tool is scored down for anything but critical work.
+- **Review.** Medium-or-harder tasks that change files are checked by a model from another vendor, which reads the files, not the agent's report. On a fail, the agent gets the problems and one fix attempt. `--review all` reviews easy tasks too.
+- **Learning.** Each finished task adds to its model's track record for that kind of work: passed review +1, unreviewed +0.3, fixed after review −0.5, issues left −1, failed −1, your `good` +1 and `bad` −1.5. That nudges routing by up to ±2, gently until there are a few results. It's kept in `state/outcomes.json`; delete the file to start over.
+- **Cost.** Each task's tokens come from the agent's own log (found by a tag in its prompt) and show per task, per run and per tool. The quota bars show the whole accounts, so they also count your own use.
+
+## Files
+
+- In each project, `.orchestrate/<time>/` holds a run: `plan.json`, each task's report (`<task>.md`), reviews, `results.json` and `spent.json`. It ignores itself in git, and it's how `orchestrate` with no goal knows where to pick up.
+- `config/models.json`: models, scores, sources, stop limits. Edit it when a model surprises you.
+- `state/`: quota snapshot and track record (not in git).
+
+## Develop
+
+```sh
+uv run --with pytest python -m pytest -q
+```

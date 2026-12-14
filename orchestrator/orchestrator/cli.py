@@ -17,7 +17,7 @@ from .panes import in_rex
 from .planner import build_plan
 from .quota import QuotaStore
 from .resume import follow_up_context, resume_context
-from . import tokens, trust
+from . import tokens, trust, voice
 from rich.markdown import Markdown
 from rich.panel import Panel
 from rich.text import Text
@@ -201,6 +201,8 @@ def prompt_loop(a, workdir: Path, first: str | None = None) -> int:
                 _stop(line, board)
             elif line.split()[:1] in (["good"], ["bad"]):
                 _rate(line, board, router)
+            elif line in ("v", "voice"):
+                _talk()
             elif line.endswith("?"):
                 threading.Thread(target=_answer, args=(line, workdir, board), daemon=True).start()
             else:
@@ -296,6 +298,22 @@ def _stop(line: str, board: Board) -> None:
         return say("[grey50]Nothing to stop." + (f" Running: {', '.join(str(j['n']) for j in busy)}" if busy else "") + "[/]")
     job["stop"].set()
     say(f"[yellow]Stopping {job['n']}: closing its agents and skipping what hasn't started.[/]")
+
+
+def _talk() -> None:
+    """`v`: speak, press Enter, and what you said waits at the prompt to edit or send."""
+    problem = voice.missing()
+    if problem:
+        return say(f"[yellow]Push-to-talk {problem}[/]")
+    console.print("[bold red]●[/] listening… [grey50]press Enter when you're done · Ctrl-C cancels[/]")
+    try:
+        text = voice.listen(stopped=lambda: console.print("[grey50]transcribing…[/]"))
+    except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
+        return say(f"[red]Couldn't record: {str(exc).splitlines()[-1] if str(exc) else exc!r}[/]\n[grey50]If macOS "
+                   "asked about the microphone, allow Rex in System Settings → Privacy & Security → Microphone.[/]")
+    if not text:
+        return say("[grey50]Didn't catch anything.[/]")
+    threading.Thread(target=voice.type_in, args=(text,), daemon=True).start()  # lands at the next prompt
 
 
 def _rate(line: str, board: Board, router: TaskRouter) -> None:

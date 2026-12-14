@@ -431,3 +431,14 @@ def test_token_readers_find_the_tagged_log(tmp_path):
     assert tokens.agy("orchestrate-nope", since, tmp_path / "agy") is None
     total = tokens.add({"claude": {"input": 32, "cached": 1000, "output": 100}}, {"codex": {"input": 100, "cached": 0, "output": 30}})
     assert tokens.count(total) == 262 and tokens.count(total, "codex") == 130 and tokens.short(15600) == "15.6k"
+
+
+def test_voice_drops_whisper_noise_markers(monkeypatch, tmp_path):
+    import subprocess
+    from orchestrator import voice
+    out = subprocess.CompletedProcess([], 0, stdout=" [BLANK_AUDIO]\n Make the thumbnail red. (music)\n", stderr="")
+    monkeypatch.setattr(voice.subprocess, "run", lambda *a, **k: out)
+    assert voice.transcribe(tmp_path / "x.wav") == "Make the thumbnail red."
+    monkeypatch.setattr(voice, "MODEL", tmp_path / "none.bin")
+    monkeypatch.setattr(voice.shutil, "which", lambda c: "/bin/" + c)
+    assert "speech model" in voice.missing()
