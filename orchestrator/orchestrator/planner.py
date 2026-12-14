@@ -56,7 +56,8 @@ def waves(tasks: list[TaskNode]) -> list[list[str]]:
     ids = {t.id for t in tasks}
     if len(ids) != len(tasks):
         raise ValueError("duplicate task ids")
-    remaining = {t.id: set(t.depends_on) for t in tasks}
+    # "1/rules" = task rules of run 1, already going in this session: the runner waits on it, not the plan
+    remaining = {t.id: {d for d in t.depends_on if "/" not in d} for t in tasks}
     for tid, deps in remaining.items():
         if deps - ids:
             raise ValueError(f"{tid} depends on unknown {sorted(deps - ids)}")

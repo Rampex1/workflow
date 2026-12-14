@@ -329,3 +329,37 @@ def test_stop_ends_a_headless_agent_and_what_it_started(monkeypatch, tmp_path):
     assert res.status == "failed" and res.error.startswith("cancelled") and _t.monotonic() - t0 < 5
     _t.sleep(3.5)
     assert not marker.exists()  # the child went down with it
+
+
+def test_task_waits_on_another_runs_task(monkeypatch, tmp_path):
+    import threading
+    import time as _t
+    from orchestrator import runner
+    from orchestrator.models import ExecutionResult, Route, TaskPlan
+    prompts = {}
+
+    def fake(task_id, cli, model, prompt, workdir, **kw):
+        prompts[task_id] = (_t.monotonic(), prompt)
+        return ExecutionResult(task_id, cli, model, "success", output="did it")
+
+    monkeypatch.setattr(runner, "execute", fake)
+    q = QuotaStore(tmp_path / "q.json")
+    monkeypatch.setattr(q, "refresh_live", lambda *a, **k: None)
+    external = {}
+    task = TaskNode("hero", "Hero", "writing", "low", "Write the hero", depends_on=["1/rules"],
+                    writes=["HERO.md"], routes=[Route("codex", "m", "m", "low", 5)])
+
+    def finish_rules():
+        _t.sleep(1)
+        external["1/rules"] = ExecutionResult("rules", "claude", "m", "success", output="Rules: draw 3 cards.")
+    threading.Thread(target=finish_rules).start()
+    t0 = _t.monotonic()
+    res = runner.run_plan(TaskPlan("g", "n", "test", [task]), q, tmp_path, tmp_path / "run", external=external)
+    started, prompt = prompts["hero"]
+    assert res["hero"].status == "success" and started - t0 >= 0.9  # waited for run 1's rules
+    assert "Rules: draw 3 cards." in prompt  # and got its report as context
+
+
+def test_plan_validation_accepts_other_runs_tasks():
+    from orchestrator.planner import waves
+    assert waves([TaskNode("hero", "h", "writing", "low", "p", depends_on=["1/rules"])]) == [["hero"]]

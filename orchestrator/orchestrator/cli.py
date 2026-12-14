@@ -12,7 +12,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from .models import COMPLEXITIES
+from .models import COMPLEXITIES, ExecutionResult
 from .panes import in_rex
 from .planner import build_plan
 from .quota import QuotaStore
@@ -233,9 +233,15 @@ def _job(job: dict, goal: str, plan_file, a, workdir: Path, board: Board, claims
         job["goal"] = goal
         others = [j for j in board.active() if j is not job]
         if others:
-            context += ("\n\n## Already running in this session (don't redo it; it may still be writing these files)\n"
-                        + board.summary())
+            context += ("\n\n## Already running in this session\nDon't redo this work. If a task needs one of these "
+                        "tasks' results (e.g. a file it is still writing), list it in depends_on exactly as shown, "
+                        "like \"1/rules\", and it will wait for it.\n" + board.summary())
         plan = build_plan(goal, router, workdir, plan_file, a.planner, context)
+        for t in plan.tasks:  # drop references to tasks that don't exist (the planner may guess)
+            bad = [d for d in t.depends_on if "/" in d and not _known(d, board)]
+            if bad:
+                t.depends_on = [d for d in t.depends_on if d not in bad]
+                say(f"[grey50]{n} · {t.id}: ignoring unknown {', '.join(bad)}[/]")
         if not plan.tasks:
             job["state"] = "done"
             return say(f"[green]{n} · nothing left to do.[/]")
@@ -249,12 +255,12 @@ def _job(job: dict, goal: str, plan_file, a, workdir: Path, board: Board, claims
             say(f"[yellow]  ⚠ no model can do {', '.join(blocked)} right now; it will be skipped (see quota).[/]")
         run_dir = _new_run_dir(workdir)
         dash = Dashboard(plan, router.quota, router.usable, run_dir, notify=board.notify,
-                         board=board, title=f"{n} · {plan.name}")
+                         board=board, title=f"{n} · {plan.name}", ref=str(n))
         job["dash"], job["state"] = dash, "running"
         board.report()
         run_plan(plan, router.quota, workdir, run_dir, max_workers=a.workers, timeout_s=a.timeout * 60,
                  use_panes=in_rex() and not a.headless, auto=not a.ask, ui=dash, router=router,
-                 review_mode=a.review, claims=claims, stop=job["stop"])
+                 review_mode=a.review, claims=claims, stop=job["stop"], external=board.results)
         failed, msg = dash.outcome()
         job["state"] = "stopped" if job["stop"].is_set() else "failed" if failed else "done"
         say(f"[{'yellow' if failed else 'green'}]{'⚠' if failed else '✓'} {n} · {msg}[/] [grey50]· {run_dir}[/]")
@@ -264,7 +270,17 @@ def _job(job: dict, goal: str, plan_file, a, workdir: Path, board: Board, claims
         job["state"] = "failed"
         say(f"[red]{n} · {type(exc).__name__}: {exc}[/]")
     finally:
+        for t in job["dash"].plan.tasks if job["dash"] else []:  # nobody may wait forever on a dead run
+            board.results.setdefault(f"{n}/{t.id}", ExecutionResult(t.id, "none", "none", "skipped",
+                                                                    error="its run ended first"))
         board.report()
+
+
+def _known(ref: str, board: Board) -> bool:
+    """Is "1/rules" a task of a run on the board?"""
+    num, _, tid = ref.partition("/")
+    return any(str(j["n"]) == num and j["dash"] and any(t.id == tid for t in j["dash"].plan.tasks)
+               for j in board.jobs)
 
 
 def _stop(line: str, board: Board) -> None:

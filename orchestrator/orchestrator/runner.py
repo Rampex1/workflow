@@ -60,12 +60,13 @@ FIX_NOTE = """
 The earlier attempt's files are already in place. Fix these problems; change only what's needed."""
 
 
-def _context(node: TaskNode, results: dict[str, ExecutionResult], run_dir: Path) -> str:
+def _context(node: TaskNode, results: dict[str, ExecutionResult], run_dir: Path, external: dict) -> str:
     blocks = []
     for dep in node.depends_on:
-        out = results[dep].output.strip()
+        out = (external[dep] if "/" in dep else results[dep]).output.strip()
         if len(out) > CONTEXT_CHARS:
-            out = out[:CONTEXT_CHARS] + f"\n...[truncated; full report in {run_dir / (dep + '.md')}]"
+            where = "its run's .orchestrate folder" if "/" in dep else run_dir / (dep + ".md")
+            out = out[:CONTEXT_CHARS] + f"\n...[truncated; full report in {where}]"
         blocks.append(f"### Report from `{dep}`\n{out}")
     return "\n\n## Context from earlier tasks\n" + "\n\n".join(blocks) if blocks else ""
 
@@ -114,8 +115,8 @@ def _files_note(node: TaskNode) -> str:
 
 
 class _Run:
-    def __init__(self, quota, workdir, run_dir, dry_run, timeout_s, panes, ui, router, review_mode, stop):
-        self.stop = stop
+    def __init__(self, quota, workdir, run_dir, dry_run, timeout_s, panes, ui, router, review_mode, stop, external):
+        self.stop, self.external = stop, external
         self.quota, self.workdir, self.run_dir = quota, workdir, run_dir
         self.dry_run, self.timeout_s, self.panes, self.ui = dry_run, timeout_s, panes, ui
         self.router, self.review_mode = router, review_mode
@@ -194,7 +195,7 @@ class _Run:
     def _run_node(self, node: TaskNode, results: dict[str, ExecutionResult]) -> ExecutionResult:
         if not self.dry_run:
             self.quota.refresh_live(REFRESH_EVERY_S)  # a tool may have crossed its stop limit since the run began
-        prompt = node.prompt + _files_note(node) + FAIL_NOTE + _context(node, results, self.run_dir)
+        prompt = node.prompt + _files_note(node) + FAIL_NOTE + _context(node, results, self.run_dir, self.external)
         res = self.attempt(node, node.routes, prompt)
         if not self.wants_review(node, res):
             return res
@@ -224,10 +225,11 @@ class _Run:
 
 def run_plan(plan: TaskPlan, quota: QuotaStore, workdir: Path, run_dir: Path, *, dry_run=False,
              max_workers=4, timeout_s=3600.0, use_panes=False, auto=True, ui=None, router=None,
-             review_mode="auto", claims: Claims | None = None, stop: threading.Event | None = None
-             ) -> dict[str, ExecutionResult]:
+             review_mode="auto", claims: Claims | None = None, stop: threading.Event | None = None,
+             external: dict | None = None) -> dict[str, ExecutionResult]:
     """Run every task of `plan`. `claims` is shared between runs going at once; setting `stop`
-    skips the tasks not started yet and closes the agents' panes."""
+    skips the tasks not started yet and closes the agents' panes. `external` holds the results of
+    other runs' tasks as "1/rules", filled in as they finish, for tasks that depend on them."""
     from .ui import PlainLog
     ui = ui or PlainLog()
     waves(plan.tasks)  # validate
@@ -242,7 +244,8 @@ def run_plan(plan: TaskPlan, quota: QuotaStore, workdir: Path, run_dir: Path, *,
     claims = claims or Claims()
     stop = stop or threading.Event()
     run = _Run(quota, workdir, run_dir, dry_run, timeout_s,
-               RexPanes(plan.name, workdir, auto) if use_panes else None, ui, router, review_mode, stop)
+               RexPanes(plan.name, workdir, auto) if use_panes else None, ui, router, review_mode, stop,
+               external if external is not None else {})
     pending = {t.id: t for t in plan.tasks}
     results: dict[str, ExecutionResult] = {}
     running: dict = {}  # future -> task
@@ -260,7 +263,7 @@ def run_plan(plan: TaskPlan, quota: QuotaStore, workdir: Path, run_dir: Path, *,
             for tid, node in list(pending.items()):
                 if len(running) >= max_workers:
                     break
-                deps = [results.get(d) for d in node.depends_on]
+                deps = [run.external.get(d) if "/" in d else results.get(d) for d in node.depends_on]
                 if any(d and d.status in ("failed", "skipped") for d in deps):
                     results[tid] = ExecutionResult(tid, "none", "none", "skipped", error="an upstream task failed")
                     ui.finished(results[tid])

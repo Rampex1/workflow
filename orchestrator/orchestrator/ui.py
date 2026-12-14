@@ -190,9 +190,9 @@ class Dashboard:
     """Live view of a run. The runner calls started/finished/note from worker threads."""
 
     def __init__(self, plan: TaskPlan, quota, usable: dict[str, bool], run_dir, notify: bool = True,
-                 board: "Board | None" = None, title: str = "") -> None:
+                 board: "Board | None" = None, title: str = "", ref: str = "") -> None:
         self.plan, self.quota, self.usable, self.run_dir, self.notify = plan, quota, usable, run_dir, notify
-        self.board, self.title = board, title or plan.name
+        self.board, self.title, self.ref = board, title or plan.name, ref  # ref: run number on the board
         self.before = quota.used()
         self.rows = {t.id: {"status": "waiting", "route": None, "reviewer": None, "start": 0.0, "end": 0.0, "note": ""}
                      for t in plan.tasks}
@@ -235,6 +235,8 @@ class Dashboard:
         self.note(Text.assemble((tid, "bold"), (f" review: {review}", color)))
 
     def finished(self, res: ExecutionResult) -> None:
+        if self.board:
+            self.board.results[f"{self.ref}/{res.task_id}"] = res  # for other runs' tasks waiting on it
         row = self.rows[res.task_id]
         cancelled = res.error.startswith("cancelled")
         status = "cancelled" if cancelled else "done" if res.status == "success" else res.status
@@ -299,7 +301,8 @@ class Dashboard:
                 icon = Text(sym, style=color)
                 timer = _clock(r["end"] - r["start"]) if r["end"] else ""
                 if r["status"] == "waiting":
-                    waiting_on = [d for d in task.depends_on if self.rows[d]["status"] != "done"]
+                    waiting_on = [d for d in task.depends_on if (self.board.results.get(d) is None if "/" in d
+                                                                 else self.rows[d]["status"] != "done")]
                     note = Text(f"waiting on {', '.join(waiting_on)}" if waiting_on else "queued", style="grey42")
                 else:
                     note = Text(r["note"], style={"done": "grey62", "issues": "yellow"}.get(r["status"], "red"))
@@ -415,6 +418,7 @@ class Board:
     def __init__(self, quota, usable: dict[str, bool], path: Path | None = None, notify: bool = True) -> None:
         self.quota, self.usable, self.path, self.notify = quota, usable, path, notify
         self.jobs: list[dict] = []  # {n, goal, state: planning|running|done|failed|stopped, dash, stop}
+        self.results: dict = {}  # "1/rules" -> ExecutionResult, as each run's tasks finish
         self.events: deque[Text] = deque(maxlen=6)
         self.before = quota.used()
         self.spin = Spinner("dots", style="cyan")
@@ -458,7 +462,8 @@ class Board:
             for t in d.plan.tasks if d else []:
                 r = d.rows[t.id]
                 files = "read-only" if t.read_only else ", ".join(t.writes)
-                lines.append(f"  - {t.id} [{r['status']}] {t.title} (writes {files}){': ' + r['note'] if r['note'] else ''}")
+                lines.append(f"  - {j['n']}/{t.id} [{r['status']}] {t.title} (writes {files})"
+                             f"{': ' + r['note'] if r['note'] else ''}")
         return "\n".join(lines) or "Nothing has run yet in this session."
 
     def __rich__(self) -> Group:
