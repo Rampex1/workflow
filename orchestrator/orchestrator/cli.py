@@ -34,13 +34,18 @@ STATE = ROOT / "state"
 COMMANDS = {"run", "plan", "route", "quota", "models", "-h", "--help"}
 
 
+_SHARED: dict = {}  # one quota store and track record per process: runs going at once must not overwrite each other
+
+
 def _router(refresh: bool = True) -> TaskRouter:
-    import json
-    limits = json.loads(MODELS.read_text()).get("limits", {})
-    quota = QuotaStore(STATE / "quota.json", {k: float(v) for k, v in limits.items() if k in ("session", "weekly")})
+    if not _SHARED:
+        limits = json.loads(MODELS.read_text()).get("limits", {})
+        _SHARED["quota"] = QuotaStore(STATE / "quota.json",
+                                      {k: float(v) for k, v in limits.items() if k in ("session", "weekly")})
+        _SHARED["outcomes"] = Outcomes(STATE / "outcomes.json")
     if refresh:
-        quota.refresh_live()
-    return TaskRouter(load_models(MODELS), quota, outcomes=Outcomes(STATE / "outcomes.json"))
+        _SHARED["quota"].refresh_live()
+    return TaskRouter(load_models(MODELS), _SHARED["quota"], outcomes=_SHARED["outcomes"])
 
 
 def main(argv: list[str] | None = None) -> int:

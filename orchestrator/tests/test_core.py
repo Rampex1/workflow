@@ -307,3 +307,9 @@ def test_stop_skips_tasks_not_started(monkeypatch, tmp_path):
                                                 writes=["cards.html"], routes=r)])
     res = runner.run_plan(plan, q, tmp_path, tmp_path / "run", stop=stop)
     assert log == ["rules"] and res["cards"].status == "skipped" and res["cards"].error == "stopped by you"
+
+
+def test_routers_in_one_session_share_quota_and_track_record():
+    from orchestrator.cli import _router
+    a, b = _router(refresh=False), _router(refresh=False)
+    assert a.quota is b.quota and a.outcomes is b.outcomes
