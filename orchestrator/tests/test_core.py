@@ -393,3 +393,41 @@ def test_rating_a_run_feeds_the_track_record(monkeypatch, tmp_path):
     assert R.outcomes.data["claude-sonnet-5-5|writing"] == {"n": 1, "sum": 1.0}
     _rate("good 7", board, R)
     assert "No finished run to rate with number 7" in said[-1]
+
+
+def test_token_readers_find_the_tagged_log(tmp_path):
+    import sqlite3
+    import time as _t
+    from orchestrator import tokens
+    tag, since = tokens.new_tag(), _t.time()
+    # Claude: a streamed message appears twice; count it once
+    (tmp_path / "claude" / "proj").mkdir(parents=True)
+    msg = lambda mid, i, o: json.dumps({"type": "assistant", "message": {"id": mid, "usage": {
+        "input_tokens": i, "cache_creation_input_tokens": 10, "cache_read_input_tokens": 500, "output_tokens": o}}})
+    (tmp_path / "claude" / "proj" / "s.jsonl").write_text("\n".join([
+        json.dumps({"type": "user", "message": {"content": f"do it {tag}"}}), msg("a", 5, 1), msg("a", 5, 40), msg("b", 7, 60)]))
+    (tmp_path / "claude" / "proj" / "other.jsonl").write_text(msg("z", 999, 999))
+    assert tokens.claude(tag, since, tmp_path / "claude") == {"input": 32, "cached": 1000, "output": 100}
+    # Codex: the last running total counts
+    (tmp_path / "codex" / "2026" / "12" / "14").mkdir(parents=True)
+    tc = lambda i, c, o: json.dumps({"type": "event_msg", "payload": {"type": "token_count", "info": {
+        "total_token_usage": {"input_tokens": i, "cached_input_tokens": c, "output_tokens": o}}}})
+    (tmp_path / "codex" / "2026" / "12" / "14" / "r.jsonl").write_text("\n".join([tag, tc(100, 60, 5), tc(300, 200, 30)]))
+    assert tokens.codex(tag, since, tmp_path / "codex") == {"input": 100, "cached": 200, "output": 30}
+    # Antigravity: protobuf usage per generation, field 1.4
+    def pb(field, payload):  # length-delimited field
+        return bytes([field << 3 | 2, len(payload)]) + payload
+    def vi(field, v):  # varint field (values < 16384 here)
+        return bytes([field << 3]) + (bytes([v]) if v < 128 else bytes([v & 0x7F | 0x80, v >> 7]))
+    gen = lambda i, c, o: pb(1, pb(4, vi(2, i) + vi(5, c) + vi(3, o)))
+    (tmp_path / "agy").mkdir()
+    db = sqlite3.connect(tmp_path / "agy" / "c.db")
+    db.execute("create table steps (step_payload blob)")
+    db.execute("create table gen_metadata (data blob)")
+    db.execute("insert into steps values (?)", (f"prompt {tag}".encode(),))
+    db.executemany("insert into gen_metadata values (?)", [(gen(1000, 300, 20),), (gen(200, 900, 7),)])
+    db.commit(); db.close()
+    assert tokens.agy(tag, since, tmp_path / "agy") == {"input": 1200, "cached": 1200, "output": 27}
+    assert tokens.agy("orchestrate-nope", since, tmp_path / "agy") is None
+    total = tokens.add({"claude": {"input": 32, "cached": 1000, "output": 100}}, {"codex": {"input": 100, "cached": 0, "output": 30}})
+    assert tokens.count(total) == 262 and tokens.count(total, "codex") == 130 and tokens.short(15600) == "15.6k"

@@ -68,6 +68,7 @@ class ExecutionResult:
     command: list[str] = field(default_factory=list)
     review: str = ""  # "", "passed", "fixed after review", "issues left: ...", "not reviewed: ..."
     model_id: str = ""  # the models.json entry that did it (several can share a CLI model)
+    tokens: dict = field(default_factory=dict)  # {cli: {input, cached, output}}, retries/review/fix included
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

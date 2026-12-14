@@ -21,6 +21,7 @@ from rich.spinner import Spinner
 from rich.table import Table
 from rich.text import Text
 
+from . import tokens
 from .models import ExecutionResult, Route, TaskPlan
 from .panes import in_rex
 
@@ -163,14 +164,25 @@ def _bar(left: float) -> Text:
     return Text("█" * filled, style=color).append("░" * (10 - filled), style="grey30").append(f" {left:3.0f}%", style="grey62")
 
 
-def spent_line(spent: dict[str, dict[str, float]]) -> Text:
+def spent_line(spent: dict[str, dict[str, float]], label: str = "this run used") -> Text:
     """'this run used  Claude 3% of session · 1% of week   Codex …' (blank if nothing yet)."""
     if not spent:
         return Text("")
-    line = Text("this run used  ", style="grey50")
+    line = Text(f"{label}  ", style="grey50")
     for cli, windows in spent.items():
         line.append(CLI[cli][0], style=CLI[cli][1]).append(" " + " · ".join(
             f"{v:g}% of {'session' if k == 'session' else 'week'}" for k, v in windows.items() if v) + "   ", style="grey62")
+    return line
+
+
+def tokens_line(used: dict) -> Text:
+    """'tokens 48.2k · Claude 30.1k · Codex 18.1k' (new input + output; blank if none yet)."""
+    if not tokens.count(used):
+        return Text("")
+    line = Text("tokens ", style="grey50").append(tokens.short(tokens.count(used)), style="bold")
+    for cli in used:
+        line.append(" · ", style="grey42").append(CLI[cli][0], style=CLI[cli][1]).append(
+            " " + tokens.short(tokens.count(used, cli)), style="grey62")
     return line
 
 
@@ -194,8 +206,8 @@ class Dashboard:
         self.plan, self.quota, self.usable, self.run_dir, self.notify = plan, quota, usable, run_dir, notify
         self.board, self.title, self.ref = board, title or plan.name, ref  # ref: run number on the board
         self.before = quota.used()
-        self.rows = {t.id: {"status": "waiting", "route": None, "reviewer": None, "start": 0.0, "end": 0.0, "note": ""}
-                     for t in plan.tasks}
+        self.rows = {t.id: {"status": "waiting", "route": None, "reviewer": None, "start": 0.0, "end": 0.0, "note": "",
+                            "tokens": {}} for t in plan.tasks}
         self.spinners = {t.id: Spinner("dots", style="cyan") for t in plan.tasks}
         self.events: deque[Text] = board.events if board else deque(maxlen=5)
         self.t0 = time.monotonic()
@@ -242,7 +254,7 @@ class Dashboard:
         status = "cancelled" if cancelled else "done" if res.status == "success" else res.status
         if status == "done" and res.review.startswith("issues"):
             status = "issues"
-        row.update(status=status, end=time.monotonic())
+        row.update(status=status, end=time.monotonic(), tokens=res.tokens)
         if status == "issues":
             row["note"] = res.review
         elif res.status == "success":
@@ -282,6 +294,7 @@ class Dashboard:
         t.add_column(ratio=3, no_wrap=True, overflow="ellipsis")
         t.add_column(min_width=22, no_wrap=True, overflow="ellipsis")
         t.add_column(justify="right", width=5)
+        t.add_column(justify="right", width=6)
         t.add_column(ratio=3, no_wrap=True, overflow="ellipsis")
         for task in self.plan.tasks:
             r = self.rows[task.id]
@@ -309,7 +322,7 @@ class Dashboard:
             title_style = "grey50" if r["status"] in ("waiting", "skipped") else "bold"
             t.add_row(icon, Text(task.title, style=title_style),
                       who(route.cli, route.model) if route else Text("no model", style="red"),
-                      Text(timer, style="grey62"), note)
+                      Text(timer, style="grey62"), Text(tokens.short(tokens.count(r["tokens"])), style="grey50"), note)
         head = Table.grid(expand=True)
         head.add_column()
         head.add_column(justify="right")
@@ -318,10 +331,19 @@ class Dashboard:
         bar = ProgressBar(total=len(self.rows), completed=ended, complete_style="green" if done == ended else "yellow",
                           finished_style="green")
         parts = [head, bar, Text(""), t]
+        if tokens.count(self.used()):
+            parts += [Text(""), tokens_line(self.used())]
         if quota:
             parts += [Text(""), quota_bars(self.quota, self.usable), spent_line(self.quota.spent_since(self.before))]
         return Panel(Group(*parts), title=f"[bold]{self.title}[/]", title_align="left", border_style="grey35",
                      padding=(1, 2) if quota else (0, 1))
+
+    def used(self) -> dict:
+        """Tokens this run's finished tasks used, per CLI."""
+        total = {}
+        for r in self.rows.values():
+            total = tokens.add(total, r["tokens"])
+        return total
 
     def outcome(self) -> tuple[list[str], str]:
         """(tasks that didn't finish, one-line summary)."""
@@ -338,6 +360,7 @@ class Dashboard:
     def __exit__(self, *exc):
         self.live.__exit__(*exc)
         failed, msg = self.outcome()
+        console.print(tokens_line(self.used()))
         console.print(spent_line(self.quota.spent_since(self.before)))
         console.print(f"[grey50]Reports: {self.run_dir}[/]")
         if exc[0] is KeyboardInterrupt:
@@ -479,7 +502,8 @@ class Board:
                                    subtitle=f"[grey50]{_clock(time.monotonic() - j['t0'])}[/]", subtitle_align="right"))
         if not parts:
             parts.append(Text("Nothing running. Type a goal below; you can add more while it works.", style="grey50"))
-        parts += [Text(""), quota_bars(self.quota, self.usable), spent_line(self.quota.spent_since(self.before))]
+        parts += [Text(""), quota_bars(self.quota, self.usable),
+                  spent_line(self.quota.spent_since(self.before), "this session used")]
         if self.events:
             parts += [Text(""), *self.events]
         return Group(*parts)
@@ -491,7 +515,8 @@ class Board:
             try:
                 width = int(size.read_text().split()[0]) - 1  # a full-width line would wrap or lose its last cell
             except (OSError, ValueError, IndexError):
-                width = 100
+                time.sleep(0.1)  # the pane hasn't said how wide it is yet: a guess would wrap into its scrollback
+                continue
             buf = io.StringIO()
             Console(file=buf, width=width, force_terminal=True, color_system="truecolor").print(self)
             try:

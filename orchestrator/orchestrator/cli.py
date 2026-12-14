@@ -17,7 +17,7 @@ from .panes import in_rex
 from .planner import build_plan
 from .quota import QuotaStore
 from .resume import follow_up_context, resume_context
-from . import trust
+from . import tokens, trust
 from rich.markdown import Markdown
 from rich.panel import Panel
 from rich.text import Text
@@ -265,8 +265,9 @@ def _job(job: dict, goal: str, plan_file, a, workdir: Path, board: Board, claims
                  review_mode=a.review, claims=claims, stop=job["stop"], external=board.results)
         failed, msg = dash.outcome()
         job["state"] = "stopped" if job["stop"].is_set() else "failed" if failed else "done"
-        say(f"[{'yellow' if failed else 'green'}]{'⚠' if failed else '✓'} {n} · {msg}[/] [grey50]· {run_dir}"
-            f" · rate it: good / bad {n}[/]")
+        used = tokens.short(tokens.count(dash.used()))
+        say(f"[{'yellow' if failed else 'green'}]{'⚠' if failed else '✓'} {n} · {msg}[/] [grey50]"
+            f"{f'· {used} tokens ' if used else ''}· {run_dir} · rate it: good / bad {n}[/]")
         if board.notify and time.monotonic() - dash.t0 >= PHONE_AFTER_S:
             phone(("⚠ " if failed else "✅ ") + msg)
     except Exception as exc:  # a broken run is reported, never takes the prompt down

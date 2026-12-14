@@ -14,6 +14,7 @@ import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
+from . import tokens
 from .adapters import execute
 from .models import ExecutionResult, Route, TaskNode, TaskPlan
 from .panes import CANCELLED, RexPanes
@@ -123,21 +124,26 @@ class _Run:
 
     def attempt(self, node: TaskNode, routes: list[Route], prompt: str) -> ExecutionResult:
         """Try routes in order until one succeeds."""
-        errors = []
+        errors, used = [], {}
         for r in routes:
             if not self.dry_run and self.quota.remaining(r.cli) <= 0:
                 continue  # at its stop limit (or out): leave the rest for the user
             self.ui.started(node.id, r)
+            tag, since = tokens.new_tag(), time.time()
+            full = r.prompt_prefix + prompt + tokens.tag_line(tag)
             if self.panes and not self.dry_run:
-                res = self.panes.execute(node.id, r.cli, r.model, r.effort, r.prompt_prefix + prompt, node.read_only,
+                res = self.panes.execute(node.id, r.cli, r.model, r.effort, full, node.read_only,
                                          self.run_dir / f"{node.id}.md", self.timeout_s,
                                          on_wait=lambda reason: self.ui.waiting(node.id, reason))
             else:
-                res = execute(node.id, r.cli, r.model, r.prompt_prefix + prompt, self.workdir, effort=r.effort,
+                res = execute(node.id, r.cli, r.model, full, self.workdir, effort=r.effort,
                               read_only=node.read_only, timeout_s=self.timeout_s, dry_run=self.dry_run, stop=self.stop)
                 if res.status == "success":
                     (self.run_dir / f"{node.id}.md").write_text(res.output)
-            res.model_id = r.model_id
+            spent = None if self.dry_run else tokens.read(r.cli, tag, since)
+            if spent:
+                used = tokens.add(used, {r.cli: spent})
+            res.model_id, res.tokens = r.model_id, used
             first = res.output.lstrip().splitlines()[0] if res.output.strip() else ""
             if res.status == "success" and first.upper().startswith("FAILED"):
                 res.status, res.error = "failed", first
@@ -151,7 +157,7 @@ class _Run:
                 return res
             if is_rate_limit_error(res.error):
                 self.quota.mark_exhausted(r.cli, res.error)
-        return ExecutionResult(node.id, "none", "none", "failed",
+        return ExecutionResult(node.id, "none", "none", "failed", tokens=used,
                                error="\n".join(errors) or "no route available (quota spent or no capable model)")
 
     def wants_review(self, node: TaskNode, res: ExecutionResult) -> bool:
@@ -169,8 +175,13 @@ class _Run:
             if self.quota.remaining(r.cli) <= 0:
                 continue
             self.ui.reviewing(node.id, r)
-            out = execute(f"{node.id}-review", r.cli, r.model, prompt, self.workdir, effort=r.effort,
-                          read_only=True, schema=REVIEW_SCHEMA, timeout_s=min(self.timeout_s, 900), stop=self.stop)
+            tag, since = tokens.new_tag(), time.time()
+            out = execute(f"{node.id}-review", r.cli, r.model, prompt + tokens.tag_line(tag), self.workdir,
+                          effort=r.effort, read_only=True, schema=REVIEW_SCHEMA, timeout_s=min(self.timeout_s, 900),
+                          stop=self.stop)
+            spent = tokens.read(r.cli, tag, since)
+            if spent:
+                res.tokens = tokens.add(res.tokens, {r.cli: spent})
             if out.status != "success":
                 if is_rate_limit_error(out.error):
                     self.quota.mark_exhausted(r.cli, out.error)
@@ -215,9 +226,11 @@ class _Run:
             same = [r for r in node.routes if r.model_id == res.model_id]
             fixed = self.attempt(node, same or node.routes,
                                  prompt + FIX_NOTE.format(problems="\n".join(f"- {p}" for p in problems)))
+            res.tokens = tokens.add(res.tokens, fixed.tokens)
             if fixed.status != "success":
                 res.review = f"issues left (fix attempt failed): {'; '.join(problems)[:250]}"
                 break
+            fixed.tokens = res.tokens
             res = fixed
         self.ui.reviewed(node.id, res.review)
         return res
@@ -295,7 +308,13 @@ def run_plan(plan: TaskPlan, quota: QuotaStore, workdir: Path, run_dir: Path, *,
     _save(run_dir, results)
     if not dry_run:
         quota.refresh_live()
-        (run_dir / "spent.json").write_text(json.dumps(quota.spent_since(before), indent=2))
+        used = {}
+        for res in results.values():
+            used = tokens.add(used, res.tokens)
+        (run_dir / "spent.json").write_text(json.dumps({
+            "tokens": used,  # this run's agents only, from their own logs
+            "quota_pct": quota.spent_since(before),  # whole accounts: includes other runs and your own use meanwhile
+        }, indent=2))
     return results
 
 
