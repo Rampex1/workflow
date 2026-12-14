@@ -206,6 +206,13 @@ def test_pane_reports_when_agent_waits_on_you(monkeypatch, tmp_path):
                     over_limit=lambda: next(checks))
     assert res.error == f"{panes.LIMIT_STOP}: session 81% used, stops at 80%" and closed == ["b1"]
 
+    # a limit warning while the agent works is not the limit; the same text once it has stopped is
+    states = iter([{"state": "working"}, {"state": "working"}, {"state": "idle"}])
+    monkeypatch.setattr(p, "state", lambda b: next(states))
+    monkeypatch.setattr(p, "tail", lambda b: "Approaching weekly limit · resets Dec 17 at 6am")
+    res = p.execute("t3", "claude", "sonnet", "high", "go", False, tmp_path / "t3.md", 60)
+    assert res.error.startswith("usage limit shown in pane") and next(states, "used up") == "used up"
+
 
 def test_quota_spent_by_a_run(tmp_path):
     q = QuotaStore(tmp_path / "q.json")

@@ -164,11 +164,13 @@ class RexPanes:
             if limit:
                 self.close(cli, block)
                 return result("failed", error=f"{LIMIT_STOP}: {limit}")
-            screen = self.tail(block)
+            st = self.state(block)
+            # Limit text only counts once the agent has stopped: a working agent may just be showing a
+            # warning ("approaching your Sonnet limit") or reading code that mentions rate limits.
+            screen = self.tail(block) if st.get("state") != "working" else ""
             if is_rate_limit_error(screen):
                 self.close(cli, block)
                 return result("failed", error=f"usage limit shown in pane: {screen[-300:]}")
-            st = self.state(block)
             now, reason = time.monotonic(), None
             if st.get("state") == "blocked":
                 reason = WAIT_REASON.get(st.get("kind"), "is waiting for you") + (f": {st['msg']}" if st.get("msg") else "")
