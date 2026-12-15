@@ -613,3 +613,26 @@ def test_you_can_let_a_tool_past_its_stop_limit(tmp_path):
     assert q.remaining("codex") == 15.0 and q.held_back() == []
     q.allow("agy")
     assert q.remaining("agy") == 0
+
+
+def test_opening_a_file_needs_no_agent(monkeypatch, tmp_path):
+    import orchestrator.cli as cli
+    from orchestrator.models import ExecutionResult, Route
+    from orchestrator.ui import Board
+    (tmp_path / "docs").mkdir(); (tmp_path / "docs" / "production.md").write_text("# guide")
+    said, started, opened = [], [], []
+    monkeypatch.setattr(cli, "say", said.append)
+    monkeypatch.setattr(cli, "_start", lambda *a, **k: started.append(a))
+    monkeypatch.setattr(cli, "follow_up_context", lambda w: "")
+    monkeypatch.setattr(cli.subprocess, "run", lambda argv, **k: opened.append(argv))
+
+    class R:
+        quota = QuotaStore(tmp_path / "q.json")
+        def route(self, skill, complexity):
+            return [Route("codex", "gpt-6-luna", "gpt-6-luna", "low", 5)]
+    monkeypatch.setattr(cli, "_router", lambda **k: R())
+    monkeypatch.setattr(cli, "execute", lambda *a, **k: ExecutionResult("triage", "codex", "luna", "success", output=json.dumps(
+        {"action": "open", "reply": "", "goal": "", "label": "", "open": ["docs/production.md", "nope.md"]})))
+    cli._triage("open the file", None, tmp_path, Board(R.quota, {}), None)
+    assert opened == [["open", str(tmp_path / "docs" / "production.md")]] and not started
+    assert any("couldn't find nope.md" in str(s) for s in said)

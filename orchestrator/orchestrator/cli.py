@@ -136,12 +136,15 @@ colleague would:
 - "reply": it needs only an answer: a question about the work or the project; "yes", "looks good" or
   "thanks" in reply to something that asks for no change; feedback or small talk with nothing to do.
   Put the answer in "reply": a few plain sentences. Read files if you need to; never change anything.
-  "goal" and "label" are "".
+  "goal" and "label" are "", "open" is [].
 - "plan": it asks for work on the project (a change, a fix, new content, a write-up), directly or by
   agreeing to something offered earlier ("yes, do that"). Put in "goal" the full request as one
   self-contained instruction that makes sense without this conversation (spell out what "it", "that" or
   "yes" refers to); only the agents read it. Put in "label" what the user sees instead: at most 8 words in
   their terms ("Check the menus at each screen size"). "reply" is "" or a one-line note.
+- "open": it only wants to see something: a file, folder or web page ("open the file", "show me the
+  guide"). Put in "open" the paths (relative to the project) or URLs to open; the orchestrator opens
+  them itself at once, so never plan an agent for this. "reply" is "" or a one-line note.
 If you can't tell, choose "reply" and ask one short question back.
 
 ## Conversation so far (oldest first)
@@ -156,9 +159,11 @@ If you can't tell, choose "reply" and ask one short question back.
 ## The user's message
 {line}"""
 
-TRIAGE_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["action", "reply", "goal", "label"],
-                 "properties": {"action": {"type": "string", "enum": ["reply", "plan"]}, "reply": {"type": "string"},
-                                "goal": {"type": "string"}, "label": {"type": "string"}}}
+TRIAGE_SCHEMA = {"type": "object", "additionalProperties": False,
+                 "required": ["action", "reply", "goal", "label", "open"],
+                 "properties": {"action": {"type": "string", "enum": ["reply", "plan", "open"]},
+                                "reply": {"type": "string"}, "goal": {"type": "string"}, "label": {"type": "string"},
+                                "open": {"type": "array", "items": {"type": "string"}}}}
 
 
 def prompt_loop(a, workdir: Path, first: str | None = None) -> int:
@@ -187,11 +192,15 @@ def prompt_loop(a, workdir: Path, first: str | None = None) -> int:
             board_file = None  # no pane: updates print above the prompt instead
     board = Board(router.quota, router.usable, board_file, notify=not a.no_phone)
     claims = Claims()
-    _offer_trust({c for c, ok in router.usable.items() if ok}, workdir)
+    typed = _offer_trust({c for c, ok in router.usable.items() if ok}, workdir)
     banner(last_run(workdir))
     if first is not None:
         _start(first, a, workdir, board, claims)
         a.plan_file = None  # later goals are planned live
+    if typed:  # you typed a request into the trust question: it's not lost
+        console.print(Text.assemble(("› ", "bold #d97757"), typed))
+        board.said("You", typed)
+        threading.Thread(target=_triage, args=(typed, a, workdir, board, claims), daemon=True).start()
     leaving = False
     try:
         while True:
@@ -316,8 +325,10 @@ def _job(job: dict, goal: str, plan_file, a, workdir: Path, board: Board, claims
         if failed and (hint := _allow_hint(router.quota)):
             wrap += f"\n\n{hint.strip()}"
         board.said("Orchestrator", f"run {n} ended: {msg}\n{wrap}")
-        say(Panel(Markdown(wrap), title=f"[bold]{n} · {escape(plan.name)}[/]", title_align="left",
-                  border_style="yellow" if for_you_any(job["results"]) else "grey35", padding=(0, 1)))
+        needs = for_you_any(job["results"])
+        say(Text.assemble((f"{n} · {plan.name}", "bold yellow" if needs else "bold"),
+                          (" · needs you" if needs else "", "yellow")))
+        say(Markdown(wrap))
         say(f"[{'yellow' if failed else 'green'}]{'⚠' if failed else '✓'} {n} · {msg}[/] [grey50]"
             f"{f'· {used} tokens ' if used else ''}· {run_dir} · rate it: good / bad {n}[/]")
         if board.notify and time.monotonic() - dash.t0 >= PHONE_AFTER_S:
@@ -457,16 +468,32 @@ def _triage(line: str, a, workdir: Path, board: Board, claims: Claims) -> None:
         m = re.search(r"\{.*\}", res.output, flags=re.DOTALL)
         out = json.loads(m.group(0) if m else res.output)
         action, reply, goal = out["action"], out.get("reply", "").strip(), out.get("goal", "").strip()
-        label = out.get("label", "").strip()
+        label, targets = out.get("label", "").strip(), out.get("open") or []
     except (ValueError, KeyError, TypeError) as exc:
         say(f"[grey50]› couldn't read it ({escape(str(exc))[:120]}); planning it as typed[/]")
         return _start(line, a, workdir, board, claims)
     if reply:
         board.said("Orchestrator", reply)
-        say(Panel(Markdown(reply), title=f"[grey50]{escape(hide_paths(line))}[/]", title_align="left",
-                  border_style="grey35", padding=(0, 1)))
+        say(Markdown(reply))
+    if action == "open":
+        return _open(targets, workdir)
     if action == "plan":
         _start(goal or line, a, workdir, board, claims, label=label if goal else "")
+
+
+def _open(targets: list[str], workdir: Path) -> None:
+    """Open files, folders or URLs with their default app (code files: nvim in Rex), no agent needed."""
+    for t in targets:
+        if re.match(r"https?://", t):
+            subprocess.run(["open", t])
+            say(f"[grey50]› opened {escape(t)}[/]")
+            continue
+        path = (workdir / os.path.expanduser(t)).resolve()
+        if not path.exists():
+            say(f"[yellow]› couldn't find {escape(t)}[/]")
+            continue
+        subprocess.run(["open", str(path)])
+        say(f"[grey50]› opened {escape(str(path.relative_to(workdir)) if path.is_relative_to(workdir) else str(path))}[/]")
 
 
 def _retype(raw: str, shown: str) -> None:
@@ -573,19 +600,25 @@ def _warn_unrunnable(plan, router: TaskRouter) -> None:
             console.print(f"[yellow]  {', '.join(title[t] for t in skipped)} would be skipped too, since they wait on it.[/]")
 
 
-def _offer_trust(clis: set[str], workdir: Path) -> None:
-    """Ask once here instead of a trust prompt in every Codex/Antigravity pane."""
+def _offer_trust(clis: set[str], workdir: Path) -> str:
+    """Ask once here instead of a trust prompt in every Codex/Antigravity pane. Returns anything you typed
+    that isn't a yes or no (a request typed too early), else ''."""
     need = trust.untrusted(clis, workdir)
     if not need:
-        return
+        return ""
     names = " and ".join(trust.NAMES[c] for c in need)
     if not sys.stdin.isatty():
         print(f"Note: {names} will ask whether to trust {workdir} in their panes.")
-        return
+        return ""
     rex_status("blocked", f"trust {workdir.name} for {names}?", kind="permission")
-    if console.input(f"{names} haven't trusted [bold]{workdir}[/] yet. Trust it now? "
-                     "[grey50](saved, same as their own prompt)[/] [bold][Y/n][/] ").strip().lower() in ("", "y", "yes"):
+    said = console.input(f"{names} haven't trusted [bold]{workdir}[/] yet. Trust it now? "
+                         "[grey50](saved, same as their own prompt)[/] [bold][Y/n][/] ").strip()
+    if said.lower() in ("", "y", "yes"):
         trust.trust(need, workdir)
+    elif said.lower() not in ("n", "no"):
+        console.print(f"[grey50]Not trusted yet (their panes will ask). Taking that as your first message.[/]")
+        return said
+    return ""
 
 
 def _print_quota(router: TaskRouter) -> None:

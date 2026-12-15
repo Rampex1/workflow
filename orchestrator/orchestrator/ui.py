@@ -16,6 +16,7 @@ from pathlib import Path
 
 from rich.console import Console, Group
 from rich.live import Live
+from rich.markdown import Markdown
 from rich.panel import Panel
 from rich.progress_bar import ProgressBar
 from rich.spinner import Spinner
@@ -133,11 +134,10 @@ def show_plan(plan: TaskPlan) -> None:
 
 
 def banner(text: str) -> None:
-    console.print(Panel(Text.from_markup(
-        f"{text}\n[grey50]Type a goal and keep typing: each one runs in the background, side by side.\n"
+    print(flowed(Text.from_markup(
+        f"[bold #d97757]orchestrate[/]  {text}\n[grey50]Type a goal and keep typing: each one runs in the background, side by side.\n"
         "[bold]v[/] to talk · ask, answer or ask for work in plain words · Enter continues the last run · [bold]status[/] · "
-        "[bold]stop[/] \\[n] · [bold]good[/]/[bold]bad[/] \\[n] \\[task] · [bold]quota[/] · [bold]allow[/] codex · [bold]exit[/][/]"),
-                        title="[bold]orchestrate[/]", title_align="left", border_style="grey35", padding=(0, 2)))
+        "[bold]stop[/] \\[n] · [bold]good[/]/[bold]bad[/] \\[n] \\[task] · [bold]quota[/] · [bold]allow[/] codex · [bold]exit[/][/]")))
 
 
 def _when(epoch: float) -> str:
@@ -456,6 +456,23 @@ prompt_active = threading.Event()  # set while input() waits, so say() can redra
 last_line = [""]  # what you last submitted: libedit keeps returning it as the buffer until you type again
 
 
+FLOW_WIDTH = 1000  # render this wide, so each paragraph is one line the terminal wraps (and re-wraps on resize)
+_TRAILING = re.compile(r"(?:[ \t]|\x1b\[[0-9;]*m)+$")
+
+
+def flowed(renderable) -> str:
+    """`renderable` as text that follows the pane's width when you resize it, instead of keeping the width it
+    was printed at: no boxes, no line breaks of ours inside a paragraph."""
+    if isinstance(renderable, Markdown):  # wide headings would be centered 1000 columns out: make them bold lines
+        renderable = Markdown(re.sub(r"(?m)^#+\s+(.+)$", r"**\1**", renderable.markup))
+    wide = Console(width=FLOW_WIDTH, color_system=console.color_system, force_terminal=console.is_terminal,
+                   highlight=False)
+    with wide.capture() as cap:
+        wide.print(renderable)
+    return "\n".join(_TRAILING.sub(lambda m: re.sub(r"[ \t]", "", m.group(0)), line)
+                     for line in cap.get().rstrip("\n").split("\n"))
+
+
 def say(text) -> None:
     """Print above the prompt from any thread, keeping what you've typed so far."""
     with _OUT:
@@ -469,7 +486,7 @@ def say(text) -> None:
             except ImportError:
                 pass
             sys.stdout.write("\r\x1b[K")
-        console.print(text)
+        sys.stdout.write(flowed(text) + "\n")
         if prompt_active.is_set():
             sys.stdout.write(_PROMPT_SEEN + buf)
         sys.stdout.flush()
