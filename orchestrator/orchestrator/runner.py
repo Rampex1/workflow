@@ -173,7 +173,7 @@ class _Run:
             self.ui.note(f"{node.id} failed on {r.cli}/{r.model}: {res.error.splitlines()[0][:120] if res.error else ''}")
             if res.error.startswith(CANCELLED):
                 return res
-            if is_rate_limit_error(res.error):
+            if is_rate_limit_error(res.error) and not res.error.startswith(LIMIT_STOP):  # a real limit, not ours
                 self.quota.mark_exhausted(r.cli, res.error)
         return ExecutionResult(node.id, "none", "none", "failed", tokens=used,
                                error="\n".join(errors) or "no route available (quota spent or no capable model)")

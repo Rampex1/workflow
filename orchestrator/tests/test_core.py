@@ -601,3 +601,15 @@ def test_pasted_images_show_as_numbers_and_reach_agents_as_paths(monkeypatch, tm
     line = ui.name_images(f"does this look right {escaped} and '{shot}' vs logo.png /no/such.png")
     assert line.count(f"[Image #1: {shot}]") == 2  # same file, same number
     assert ui.hide_paths(line) == "does this look right [Image #1] and [Image #1] vs logo.png /no/such.png"
+
+
+def test_you_can_let_a_tool_past_its_stop_limit(tmp_path):
+    q = QuotaStore(tmp_path / "q.json")
+    later = time.time() + 3600
+    q.data = {"codex": {"windows": [{"kind": "session", "used": 85.0, "resets_at": later}], "note": "live"},
+              "agy": {"windows": [{"kind": "weekly", "used": 100.0, "resets_at": later}], "note": "live"}}
+    assert q.remaining("codex") == 0 and q.held_back() == ["codex"]  # agy is really out: allow can't help it
+    q.allow("codex")
+    assert q.remaining("codex") == 15.0 and q.held_back() == []
+    q.allow("agy")
+    assert q.remaining("agy") == 0

@@ -112,6 +112,19 @@ class QuotaStore:
         self._lock = threading.Lock()
         self._refreshed = 0.0
         self.data: dict[str, dict] = json.loads(path.read_text()) if path.exists() else {}
+        self.allowed: set[str] = set()  # you let these go past their stop limit (until the orchestrator exits)
+
+    def allow(self, cli: str) -> None:
+        """Let `cli` use its whole allowance, not just up to its stop limit. Its real limit still stops it."""
+        self.allowed.add(cli)
+
+    def held_back(self) -> list[str]:
+        """Tools paused only by their stop limit, which `allow` would let go on."""
+        now = time.time()
+        return [cli for cli, q in self.data.items()
+                if cli not in self.allowed and q.get("until", 0) <= now and "windows" in q
+                and budget(q["windows"], self.limits, now)[0] <= 0
+                and budget(q["windows"], {"session": 100.0, "weekly": 100.0}, now)[0] > 0]
 
     def _save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -138,7 +151,7 @@ class QuotaStore:
         if q.get("until", 0) > now:
             return 0.0, q.get("note", "hit its limit"), q["until"]
         if "windows" in q:
-            return budget(q["windows"], self.limits, now)
+            return budget(q["windows"], {"session": 100.0, "weekly": 100.0} if cli in self.allowed else self.limits, now)
         if q.get("until", 0):
             return 100.0, "", 0.0  # an error block that has expired: assume reset
         return float(q.get("remaining_pct", 100.0)), q.get("note", "unknown"), 0.0

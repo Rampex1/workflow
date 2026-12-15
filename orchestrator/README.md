@@ -31,6 +31,7 @@ You get a prompt, `›`, with a live board in a pane above it. The prompt never 
 | `stop` / `stop 2` | stops the newest run / run 2: closes its agents, skips what hasn't started |
 | `good` / `bad` [run] [task] | rates finished work (`bad 2 thumbnail`); routing learns from it |
 | `quota` | each tool's usage and how much is left before its stop limit |
+| `allow codex` | lets that tool (`codex`, `claude`, `antigravity`) go past its stop limit until you exit; its real limit still stops it. The orchestrator suggests it when a tool's limit holds work back |
 | `exit` | leaves (asks again if runs are still going) |
 
 Each tool gets its own tab, named after the plan ("YouTube Video (Codex)"), with one pane per agent; panes close as agents finish. A new goal is planned knowing what's already running: it won't redo that work, can wait for a running task it needs (say, the script before the thumbnail), and tasks from different runs never change the same files at once.

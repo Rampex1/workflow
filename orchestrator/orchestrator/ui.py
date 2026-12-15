@@ -133,7 +133,7 @@ def banner(text: str) -> None:
     console.print(Panel(Text.from_markup(
         f"{text}\n[grey50]Type a goal and keep typing: each one runs in the background, side by side.\n"
         "[bold]v[/] to talk · ask, answer or ask for work in plain words · Enter continues the last run · [bold]status[/] · "
-        "[bold]stop[/] \\[n] · [bold]good[/]/[bold]bad[/] \\[n] \\[task] · [bold]quota[/] · [bold]exit[/][/]"),
+        "[bold]stop[/] \\[n] · [bold]good[/]/[bold]bad[/] \\[n] \\[task] · [bold]quota[/] · [bold]allow[/] codex · [bold]exit[/][/]"),
                         title="[bold]orchestrate[/]", title_align="left", border_style="grey35", padding=(0, 2)))
 
 

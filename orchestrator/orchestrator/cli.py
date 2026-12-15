@@ -16,7 +16,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .models import COMPLEXITIES, ExecutionResult
-from .panes import in_rex
+from .panes import TAB_NAMES, in_rex
 from .planner import build_plan
 from .quota import QuotaStore
 from .resume import follow_up_context, resume_context
@@ -237,6 +237,8 @@ def prompt_loop(a, workdir: Path, first: str | None = None) -> int:
                 console.print(board)
             elif line.split()[:1] == ["stop"]:
                 _stop(line, board)
+            elif line.split()[:1] == ["allow"]:
+                _allow(line, router)
             elif line.split()[:1] in (["good"], ["bad"]):
                 _rate(line, board, router)
             elif not line:
@@ -297,7 +299,8 @@ def _job(job: dict, goal: str, plan_file, a, workdir: Path, board: Board, claims
         board.said("Orchestrator", f"run {n} started: {plan.name}: " + "; ".join(t.title for t in plan.tasks)
                    + (f" (left for later: {plan.later})" if plan.later else ""))
         if blocked:
-            say(f"[yellow]  ⚠ no model can do {', '.join(blocked)} right now; it will be skipped (see quota).[/]")
+            say(f"[yellow]  ⚠ no model can do {', '.join(blocked)} right now; it will be skipped (see quota).[/]"
+                + _allow_hint(router.quota))
         run_dir = _new_run_dir(workdir)
         dash = Dashboard(plan, router.quota, router.usable, run_dir, notify=board.notify,
                          board=board, title=f"{n} · {plan.name}", ref=str(n))
@@ -310,6 +313,8 @@ def _job(job: dict, goal: str, plan_file, a, workdir: Path, board: Board, claims
         job["state"] = "stopped" if job["stop"].is_set() else "failed" if failed else "done"
         used = tokens.short(tokens.count(dash.used()))
         wrap = wrap_up(plan, job["results"])
+        if failed and (hint := _allow_hint(router.quota)):
+            wrap += f"\n\n{hint.strip()}"
         board.said("Orchestrator", f"run {n} ended: {msg}\n{wrap}")
         say(Panel(Markdown(wrap), title=f"[bold]{n} · {escape(plan.name)}[/]", title_align="left",
                   border_style="yellow" if for_you_any(job["results"]) else "grey35", padding=(0, 1)))
@@ -388,6 +393,29 @@ def _talk() -> str:
     if not text:
         say("[grey50]Didn't catch anything.[/]")
     return text
+
+
+ALLOW_NAMES = {"codex": "codex", "claude": "claude", "antigravity": "agy", "agy": "agy", "gemini": "gemini"}
+
+
+def _allow_hint(quota) -> str:
+    """' Type allow codex…' when a tool is paused by its stop limit only, else ''."""
+    held = quota.held_back()
+    if not held:
+        return ""
+    names = " or ".join(f"allow {TAB_NAMES.get(c, c).lower()}" for c in held)
+    return f" Type {names} to let it go past its stop limit."
+
+
+def _allow(line: str, router: TaskRouter) -> None:
+    """`allow codex`: you approve going past its stop limit, for this session, up to its real limit."""
+    name = (line.split()[1:] or [""])[0].lower()
+    cli = ALLOW_NAMES.get(name)
+    if cli is None:
+        return say("[grey50]Which one? allow codex, allow claude or allow antigravity.[/]")
+    router.quota.allow(cli)
+    say(f"[yellow]{TAB_NAMES.get(cli, cli)} may now use the rest of its allowance, past its stop limit, until you "
+        "exit. Its real limit still stops it.[/]")
 
 
 def _rate(line: str, board: Board, router: TaskRouter) -> None:
