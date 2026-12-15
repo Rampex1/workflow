@@ -111,22 +111,25 @@ def rex_status(state: str, msg: str = "", progress: int | None = None, kind: str
 
 
 def show_plan(plan: TaskPlan) -> None:
-    t = Table(box=None, padding=(0, 1), show_edge=False, header_style="grey50")
-    for col, width in (("", 2), ("task", 14), ("kind", 8), ("goes to", 14), ("after", 5)):
-        t.add_column(col, no_wrap=True, overflow="ellipsis", min_width=width)
+    # Fixed widths for the short columns; the task title wraps, its list of files is cut with "…".
+    t = Table(box=None, padding=(0, 1), show_edge=False, header_style="grey50", expand=True)
+    t.add_column("", width=2, no_wrap=True)
+    t.add_column("task", ratio=1)
+    for col, width in (("kind", 18), ("goes to", 20), ("after", 7)):
+        t.add_column(col, width=width, no_wrap=True, overflow="ellipsis")
     num = {task.id: str(i) for i, task in enumerate(plan.tasks, 1)}
     for task in plan.tasks:
         r = task.routes[0] if task.routes else None
         kind = Text(f"{task.skill} ", style="grey62").append(task.complexity, style=DIFFICULTY[task.complexity])
         changes = ("read-only" if task.read_only else
                    "may change anything (runs alone)" if task.writes in ([], ["."]) else "→ " + ", ".join(task.writes))
-        title = Text(task.title, style="bold").append(f"\n{changes}", style="grey42")
+        title = Group(Text(task.title, style="bold"), Text(changes, style="grey42", no_wrap=True, overflow="ellipsis"))
         t.add_row(Text(num[task.id], style="grey50"), title, kind,
                   who(r.cli, r.model, r.effort) if r else Text("no model available", style="red"),
-                  Text(", ".join(num[d] for d in task.depends_on), style="grey50"))
+                  Text(", ".join(num.get(d, d) for d in task.depends_on), style="grey50"))  # "1/rules": another run's
     console.print(Panel(t, title=f"[bold]{plan.name}[/]", title_align="left", border_style="grey35",
                         subtitle=f"[grey50]{len(plan.tasks)} tasks · planned by {plan.planner.split('/')[-1] if plan.planner.startswith('file:') else plan.planner}[/]",
-                        subtitle_align="right", padding=(1, 2)))
+                        subtitle_align="right", padding=(0, 1)))
 
 
 def banner(text: str) -> None:
