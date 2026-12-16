@@ -490,7 +490,7 @@ def _job(job: dict, goal: str, plan_file, a, workdir: Path, board: Board, claims
         buttons = _allow_buttons(router.quota) if failed else []
         if board.notify and (job.get("phone") or buttons or time.monotonic() - dash.t0 >= PHONE_AFTER_S):
             shown = wrap.replace(hint.strip(), "Tap the button to let it go past its stop limit.") if buttons and hint else wrap
-            _to_phone(f"{'⚠' if failed else '✅'} {n} · {plan.name}: {msg}\n\n{shown}", buttons)
+            _to_phone(f"{'⚠' if failed else '✅'} {n} · {msg}\n\n{shown}", buttons)  # msg starts with the plan's name
     except Exception as exc:  # a broken run is reported, never takes the prompt down
         job["state"] = "failed"
         say(f"[red]{n} · {type(exc).__name__}: {exc}[/]")
