@@ -698,12 +698,12 @@ def test_phone_messages_go_where_they_belong(monkeypatch, tmp_path):
     assert (tmp_path / "abc.reply").read_text().startswith("go\n")
     (tmp_path / "abc.pid").unlink()  # no longer waiting: typed into its pane, or an error if none
     phone.deliver("session abc b9", "go on")
-    assert ["rex", "send", "-b", "b9", "go on"] in typed
+    assert ["rex", "send", "-b", "b9", "-s", "b9", "go on"] in typed
     with pytest.raises(RuntimeError):
         phone.deliver("session abc", "go on")
     # a reply to an agent waiting in a pane: typed in, then Enter
     phone.deliver("pane b1", "2")
-    assert ["rex", "send", "-b", "b1", "2"] in typed and ["rex", "send-key", "-b", "b1", "enter"] in typed
+    assert ["rex", "send", "-b", "b1", "-s", "b1", "2"] in typed and ["rex", "send-key", "-b", "b1", "-s", "b1", "enter"] in typed
     # a new message: the running orchestrator's front desk (this test process stands in for it)
     inbox = phone.register(tmp_path / "proj")
     assert phone.deliver("new", "make the logo bigger") == ""

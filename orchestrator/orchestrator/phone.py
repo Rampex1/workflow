@@ -52,16 +52,18 @@ def api(method: str, wait: float = 15, **params) -> dict:
 
 def where(block: str = "") -> str:
     """Where a message comes from: '📍 Youtube › YouTube Video (Codex) · faceless-yt', that is the Rex
-    session › its tab (unless it has no name of its own) · the project folder."""
+    session › its tab (as Rex's sidebar shows it: its name, else the pane's title) · the project folder."""
     block = block or os.environ.get("REX_BLOCK", "")
     parts = []
     if block:
         try:
             run = lambda *argv: subprocess.run(["rex", *argv], capture_output=True, text=True, timeout=10).stdout
-            win = json.loads(run("block", "inspect", block, "--json"))["block"]["window_id"]
+            win = json.loads(run("block", "inspect", block, "-s", block, "--json"))["block"]["window_id"]
             view = json.loads(run("api", "call", "-s", block, "session.view"))
             tab = next((w.get("label") or "" for w in view.get("windows", []) if w.get("window_id") == win), "")
-            parts = [view.get("label") or "", "" if re.fullmatch(r"Window [0-9a-f]+", tab) else tab]
+            if not tab or re.fullmatch(r"Window [0-9a-f]+", tab):  # no name of its own: what the sidebar shows
+                tab = json.loads(run("do", "com.superlogical.terminal.title", "-b", block, "-s", block, "--json") or "{}").get("title") or ""
+            parts = [view.get("label") or "", tab]
         except (OSError, ValueError, KeyError, subprocess.SubprocessError):
             pass
     place = " › ".join(p for p in parts if p)
@@ -179,11 +181,11 @@ def deliver(route: str, text: str, button: bool = False) -> str:
             return deliver(f"pane {block}", text)
         raise RuntimeError("that session stopped listening (an hour after its message) and isn't in Rex")
     if kind == "pane":
-        if subprocess.run(["rex", "block", "inspect", target, "--json"], capture_output=True).returncode:
+        if subprocess.run(["rex", "block", "inspect", target, "-s", target, "--json"], capture_output=True).returncode:
             raise RuntimeError("that pane is gone")
-        subprocess.run(["rex", "send", "-b", target, text], check=True, capture_output=True, timeout=15)
+        subprocess.run(["rex", "send", "-b", target, "-s", target, text], check=True, capture_output=True, timeout=15)
         time.sleep(0.3)
-        subprocess.run(["rex", "send-key", "-b", target, "enter"], check=True, capture_output=True, timeout=15)
+        subprocess.run(["rex", "send-key", "-b", target, "-s", target, "enter"], check=True, capture_output=True, timeout=15)
         return ""
     if kind == "orch":
         if target not in _orchestrators():

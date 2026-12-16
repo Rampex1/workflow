@@ -22,8 +22,9 @@ where() {
   place=""
   if [ -n "$REX_BLOCK" ]; then
     w=$(rex block inspect "$REX_BLOCK" --json 2>/dev/null | jq -r '.block.window_id // empty')
-    place=$(rex api call -s "$REX_BLOCK" session.view 2>/dev/null | jq -r --arg w "$w" '[.label,
-      (.windows[]? | select(.window_id == $w) | .label // "" | select(test("^Window [0-9a-f]+$") | not))]
+    t=$(rex do com.superlogical.terminal.title -b "$REX_BLOCK" --json 2>/dev/null | jq -r '.title // ""')
+    place=$(rex api call -s "$REX_BLOCK" session.view 2>/dev/null | jq -r --arg w "$w" --arg t "$t" '[.label,
+      (.windows[]? | select(.window_id == $w) | .label // "" | if test("^Window [0-9a-f]+$") or . == "" then $t else . end)]
       | map(select(. != null and . != "")) | join(" › ")' 2>/dev/null)
   fi
   folder=$(basename "${CLAUDE_PROJECT_DIR:-$PWD}")
