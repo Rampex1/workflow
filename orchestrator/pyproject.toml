@@ -13,7 +13,6 @@ dependencies = ["rich>=13"]
 
 [project.scripts]
 orchestrate = "orchestrator.cli:main"
-orchestrator = "orchestrator.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["orchestrator*"]

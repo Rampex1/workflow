@@ -25,6 +25,7 @@ from .quota import REFRESH_EVERY_S, QuotaStore, is_rate_limit_error
 
 CONTEXT_CHARS = 1500  # per upstream task; the full report stays on disk for agents that need it
 FIX_ROUNDS = 1  # after a failed review: one fix attempt, then a second review
+MAX_FIX_ROUNDS = 3  # --max: keep fixing and re-reviewing up to this many times
 
 REVIEW_SCHEMA = {
     "type": "object",
@@ -246,7 +247,8 @@ class _Run:
         res = self.attempt(node, node.routes, prompt)
         if not self.wants_review(node, res):
             return res
-        for round_ in range(FIX_ROUNDS + 1):
+        rounds = MAX_FIX_ROUNDS if getattr(self.router, "max_mode", False) else FIX_ROUNDS
+        for round_ in range(rounds + 1):
             verdict = self.review(node, res, round_)
             if verdict is None:
                 res.review = ("issues left: fix was not verified" if round_ else
@@ -262,7 +264,7 @@ class _Run:
             if verdict.get("verdict") == "pass" and not problems:
                 res.review = "passed" if round_ == 0 else "fixed after review"
                 break
-            if round_ == FIX_ROUNDS:
+            if round_ == rounds:
                 res.review = f"issues left: {'; '.join(problems)[:300]}"
                 break
             self.ui.note(f"{node.id}: reviewer found {len(problems)} problem(s); sending it back for a fix")

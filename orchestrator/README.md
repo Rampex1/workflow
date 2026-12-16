@@ -9,7 +9,7 @@ Give it a goal; it splits the goal into tasks and hands each task to the best-va
 uv tool install --editable .
 ```
 
-That puts `orchestrate` (and `orchestrator`, same thing) on your PATH. It drives the `claude`, `codex` and `agy` CLIs you're already logged into; any that's missing is skipped. Gemini CLI is used only if `GEMINI_API_KEY` is set.
+That puts `orchestrate` on your PATH (`orchestrate --help` lists every flag and prompt command). It drives the `claude`, `codex` and `agy` CLIs you're already logged into; any that's missing is skipped. Gemini CLI is used only if `GEMINI_API_KEY` is set.
 
 ## Use
 
@@ -18,25 +18,33 @@ In a project folder, in a Rex pane:
 ```sh
 orchestrate                         # continue the last run, or find the next work in the repo
 orchestrate "make a YouTube video about black holes: script, thumbnail, description"
+orchestrate --max                   # quality first, usage no object (below)
 ```
 
 You get a prompt, `›`, with a live board in a pane above it. The prompt never waits on the work: each goal is planned and run in the background, so you can keep typing while agents work.
 
+Anything you type is a message: a goal, a question or a reply. Commands start with `--`, so words like "max" or "stop" in a message are never taken as commands.
+
 | At the prompt | Does |
 |---|---|
-| anything in plain words | a cheap model reads it in context (what's running, the last run's reports, your last few exchanges) and either answers ("how's the script going?", "yes, looks good") or turns it into a goal and plans it, side by side with what's running ("yes, add that" becomes the full request) |
+| anything in plain words | a cheap model reads it in context (what's running, the last run's reports, your last few exchanges) and answers ("how's the script going?", "yes, looks good"), opens what you asked to see ("open the guide"), or turns it into a goal and plans it, side by side with what's running ("yes, add that" becomes the full request) |
 | Enter | continues the last run (or finds the next work) |
-| `v` | push-to-talk: speak, press Enter, and what you said goes in as if typed (a goal, a question, `stop`…) |
-| `status` | the board, printed here |
-| `stop` / `stop 2` | stops the newest run / run 2: closes its agents, skips what hasn't started |
-| `good` / `bad` [run] [task] | rates finished work (`bad 2 thumbnail`); routing learns from it |
-| `quota` | each tool's usage and how much is left before its stop limit |
-| `allow codex` | lets that tool (`codex`, `claude`, `antigravity`) go past its stop limit until you exit; its real limit still stops it. The orchestrator suggests it when a tool's limit holds work back |
-| `exit` | leaves (asks again if runs are still going) |
+| `--help` | lists these commands |
+| `--voice` or `-v` | push-to-talk: speak, press Enter, and what you said goes in as if typed |
+| `--status` | the board, printed here |
+| `--stop` / `--stop 2` | stops the newest run / run 2: closes its agents, skips what hasn't started |
+| `--good` / `--bad` [run] [task] | rates finished work (`--bad 2 thumbnail`); routing learns from it |
+| `--quota` | each tool's usage and how much is left before its stop limit |
+| `--allow codex` | lets that tool (`codex`, `claude`, `antigravity`) go past its stop limit until you exit; its real limit still stops it. The orchestrator suggests it when a tool's limit holds work back |
+| `--open FILE` or URL | opens it at once (code files in nvim in Rex) |
+| `--max` / `--normal` | switches mode for the runs you start from then on |
+| `--exit` | leaves (asks again if runs are still going); Ctrl-D too |
+
+**Max mode** (`orchestrate --max`, or `--max` at the prompt) is for when usage doesn't matter and the result has to be production quality. Every task is routed like critical work (the best model for it, top effort, cost ignored), the best planner plans it with up to 10 tasks and full test suites, every task is reviewed and sent back for fixes up to 3 times, a final check builds and tests the whole result against the goal and fixes what it finds, and stop limits are off (real limits still apply). Expect runs to take several times longer and use far more. Normal mode also adds a final check, read-only, to plans with 3 or more tasks that change files.
 
 Each tool gets its own tab, named after the plan ("YouTube Video (Codex)"), with one pane per agent; panes close as agents finish. A new goal is planned knowing what's already running: it won't redo that work, can wait for a running task it needs (say, the script before the thumbnail), and tasks from different runs never change the same files at once.
 
-**Voice.** Speak instead of typing: `v` records with your Mac's mic until you press Enter and [whisper.cpp](https://github.com/ggml-org/whisper.cpp) transcribes on this Mac, nothing goes to the cloud. One-time setup: `brew install whisper-cpp` and the model (`v` tells you the exact command if it's missing); macOS asks once to let Rex use the microphone. `ORCHESTRATE_MIC=1` picks another input (numbers from `ffmpeg -f avfoundation -list_devices true -i ""`). macOS Dictation (fn twice) works at the prompt too.
+**Voice.** Speak instead of typing: `-v` records with your Mac's mic until you press Enter and [whisper.cpp](https://github.com/ggml-org/whisper.cpp) transcribes on this Mac, nothing goes to the cloud. One-time setup: `brew install whisper-cpp` and the model (`-v` tells you the exact command if it's missing); macOS asks once to let Rex use the microphone. `ORCHESTRATE_MIC=1` picks another input (numbers from `ffmpeg -f avfoundation -list_devices true -i ""`). macOS Dictation (fn twice) works at the prompt too.
 
 **While it plans or answers**, a grey line says which model is working, when one hits its limit and the next takes over, and every 30 seconds that it's still going.
 
@@ -101,7 +109,7 @@ Inspect `work/N/long.mp4`, `videos/N/thumb-{a,b}.jpg` and `experiments/fullanim/
 - **Routing.** `config/models.json` scores each model 0-10 per kind of work (planning, research, writing, coding, frontend, debugging, review, data, image), from public benchmarks where they exist and judgment where they don't (each entry cites its sources), plus a cost from 1 to 5 (how fast it uses up your plan, not just its price: Antigravity is 4 because its weekly allowance is small). Easy tasks weigh cost heavily and stop rewarding skill past "good enough"; hard ones still weigh it, so they go to Sonnet or sol before astra, Opus or Fable; only critical tasks ignore cost.
 - **Quota.** Live usage comes from each tool (Codex's session logs, `agy usage`, Claude's status line). A tool is paused at 80% of its 5-hour window or 90% of its week, so the rest stays yours; change that under `limits` in `models.json`. Usage is checked every 30 seconds while agents work: one that crosses the limit is stopped, and the next model carries on from the changes it left in the files. Below 25% left, a tool is scored down for anything but critical work.
 - **Review.** Medium-or-harder tasks that change files are checked by a model from another vendor, which reads the files, not the agent's report. On a fail, the agent gets the problems and one fix attempt. `--review all` reviews easy tasks too.
-- **Learning.** Each finished task adds to its model's track record for that kind of work: passed review +1, unreviewed +0.3, fixed after review −0.5, issues left −1, failed −1, your `good` +1 and `bad` −1.5. That nudges routing by up to ±2, gently until there are a few results. It's kept in `state/outcomes.json`; delete the file to start over.
+- **Learning.** Each finished task adds to its model's track record for that kind of work: passed review +1, unreviewed +0.3, fixed after review −0.5, issues left −1, failed −1, your `--good` +1 and `--bad` −1.5. That nudges routing by up to ±2, gently until there are a few results. It's kept in `state/outcomes.json`; delete the file to start over.
 - **Cost.** Each task's tokens come from the agent's own log (found by a tag in its prompt) and show per task, per run and per tool. The quota bars show the whole accounts, so they also count your own use.
 
 ## Files

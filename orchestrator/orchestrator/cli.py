@@ -64,19 +64,25 @@ def main(argv: list[str] | None = None) -> int:
     if argv[:1] == ["board"] and len(argv) == 2:  # the live board pane the prompt opens above itself
         board_view(Path(argv[1]))
         return 0
+    if argv in (["-h"], ["--help"]):
+        argv = ["run", "--help"]  # the flags you start with, the modes and the prompt's commands
     if not argv or argv[0] not in COMMANDS:
         argv = ["run", *argv]  # `orchestrate "goal"` is shorthand for `orchestrate run "goal"`
     ap = argparse.ArgumentParser(prog="orchestrate", description='Also: orchestrate pipeline FILE or orchestrate film N. In a project folder: orchestrate "goal", '
                                  'or just `orchestrate` to continue the last run (or find the next work in the repo).')
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name in ("run", "plan"):
-        p = sub.add_parser(name)
+        p = sub.add_parser(name, prog="orchestrate" if name == "run" else "orchestrate plan",
+                           formatter_class=argparse.RawDescriptionHelpFormatter, epilog=HELP_EPILOG,
+                           description='Plan a goal and run it across Claude, Codex and Antigravity. '
+                                       'With no goal: continue the last run, or find the next work in the repo.')
         p.add_argument("goal", nargs="?", help="leave out to continue from the repo and the last run")
-        p.add_argument("--workdir", type=Path, default=Path.cwd())
+        p.add_argument("--max", action="store_true", help="quality first, usage no object (see modes below)")
+        p.add_argument("--workdir", type=Path, default=Path.cwd(), help="project folder (default: this one)")
         p.add_argument("--plan-file", type=Path, help="use this JSON plan instead of asking a model")
         p.add_argument("--planner", choices=COMPLEXITIES, default="medium", help="complexity tier for planning")
         if name == "run":
-            p.add_argument("--dry-run", action="store_true")
+            p.add_argument("--dry-run", action="store_true", help="plan and show what would run, without running it")
             p.add_argument("--once", action="store_true", help="run to completion and exit even from a terminal")
             p.add_argument("--batches", type=int, default=1,
                            help="continue a large goal for at most this many plans, implies --once")
@@ -153,6 +159,36 @@ def main(argv: list[str] | None = None) -> int:
 
 STOPPED = "\nStopped. Check the latest run reports before continuing."
 
+# At the prompt, commands start with -- so ordinary words ("max", "open", "stop") are always yours.
+PROMPT_COMMANDS = [
+    ("--help", "this list"),
+    ("--status", "the board, printed here"),
+    ("--quota", "each tool's usage and what's left before its stop limit"),
+    ("--stop [n]", "stop the newest run, or run n"),
+    ("--good / --bad [n] [task]", "rate finished work; routing learns from it"),
+    ("--allow codex|claude|antigravity", "let a tool go past its stop limit until you exit"),
+    ("--open FILE|URL", "open it (code files open in nvim in Rex)"),
+    ("--max / --normal", "switch mode for runs you start from now on"),
+    ("--voice, -v", "speak instead of typing; what you say goes in as typed"),
+    ("--exit", "leave (Ctrl-D works too)"),
+]
+PROMPT_HELP = "\n".join(f"{c:<34}{d}" for c, d in PROMPT_COMMANDS) + "\nEnter (empty line)                continue the last run"
+HELP_EPILOG = """modes:
+  normal (default)  good results that go easy on your plans: cheaper models where they're good enough,
+                    reviews for medium+ work, a final check on plans of 3+ tasks, stop limits on.
+  --max             quality first, usage no object: the best model and top effort for every task, the
+                    best planner, every task reviewed and fixed up to 3 times, full test suites, a final
+                    check that fixes what it finds, and no stop limits. Slower and far costlier.
+
+at the prompt (anything not starting with -- is a message: a goal, a question, a reply):
+""" + "\n".join("  " + line for line in PROMPT_HELP.splitlines()) + """
+
+other commands:
+  orchestrate plan "goal"           show the plan without running it
+  orchestrate quota | models        usage per tool | models and their scores
+  orchestrate route SKILL LEVEL     which models a kind of task would go to
+  orchestrate pipeline FILE | film N   replayable recipes (see README)"""
+
 
 TRIAGE_PROMPT = """You are the front desk of an orchestrator that runs AI agents on this project. The user just
 typed the message below. Read it in the context of the conversation and decide what it needs, the way a
@@ -218,6 +254,9 @@ def prompt_loop(a, workdir: Path, first: str | None = None) -> int:
     claims = Claims()
     typed = _offer_trust({c for c, ok in router.usable.items() if ok}, workdir)
     banner(last_run(workdir))
+    if a.max:
+        console.print("[bold yellow]Max mode:[/][yellow] best models, top effort, every task reviewed, no stop limits. "
+                      "--normal switches back.[/]")
     if first is not None:
         _start(first, a, workdir, board, claims)
         a.plan_file = None  # later goals are planned live
@@ -242,7 +281,7 @@ def prompt_loop(a, workdir: Path, first: str | None = None) -> int:
                 continue
             finally:
                 prompt_active.clear()
-            if line in ("v", "voice"):  # speak instead of typing: what you said goes straight in
+            if line in ("--voice", "-v"):  # speak instead of typing: what you said goes straight in
                 line = _talk()
                 if not line:
                     continue
@@ -254,26 +293,20 @@ def prompt_loop(a, workdir: Path, first: str | None = None) -> int:
             if (named := name_images(line)) != line:  # show pasted images as [Image #n], not their paths
                 _retype(raw, hide_paths(named))
                 line = named
-            if line in ("exit", "quit", "q"):
+            if line == "--exit":
                 busy = board.active()
                 if busy and not leaving:
-                    say(f"[yellow]{len(busy)} run(s) still going. Type exit again to leave anyway "
+                    say(f"[yellow]{len(busy)} run(s) still going. Type --exit again to leave anyway "
                         "(agents keep working in their panes, but nobody records or reviews them).[/]")
                     leaving = True
                     continue
                 break
             leaving = False
-            if line == "quota":
-                router.quota.refresh_live()
-                _print_quota(router)
-            elif line == "status":
-                console.print(board)
-            elif line.split()[:1] == ["stop"]:
-                _stop(line, board)
-            elif line.split()[:1] == ["allow"]:
-                _allow(line, router)
-            elif line.split()[:1] in (["good"], ["bad"]):
-                _rate(line, board, router)
+            if line.startswith("--"):
+                _command(line, a, workdir, board, router)
+            elif line.lower() in OLD_COMMANDS:  # a bare command word: commands start with -- now
+                say(f"[grey50]Commands start with -- (so words like this stay messages): did you mean "
+                    f"[bold]--{line.lower()}[/]? --help lists them all.[/]")
             elif not line:
                 _start("", a, workdir, board, claims)  # Enter: continue the last run
             else:  # a goal, a question, or a reply like "yes": a cheap model reads it in context first
@@ -287,6 +320,45 @@ def prompt_loop(a, workdir: Path, first: str | None = None) -> int:
                 f.unlink(missing_ok=True)
         rex_status("idle")
     return 0
+
+
+OLD_COMMANDS = {"help", "status", "quota", "stop", "good", "bad", "allow", "open", "max", "normal", "voice", "v",
+                "exit", "quit", "q"}
+
+
+def _command(line: str, a, workdir: Path, board: Board, router: TaskRouter) -> None:
+    """A line starting with --: one of PROMPT_COMMANDS (--exit and --voice are handled by the loop)."""
+    import shlex
+    try:
+        words = shlex.split(line)
+    except ValueError:
+        words = line.split()
+    cmd, args = words[0][2:].lower(), words[1:]
+    rest = " ".join([cmd, *args])  # the helpers below take "stop 2", "good 1 art", "allow codex"
+    if cmd == "help":
+        say(Text(PROMPT_HELP, style="grey62"))
+    elif cmd == "status":
+        console.print(board)
+    elif cmd == "quota":
+        router.quota.refresh_live()
+        _print_quota(router)
+    elif cmd == "stop":
+        _stop(rest, board)
+    elif cmd == "allow":
+        _allow(rest, router)
+    elif cmd in ("good", "bad"):
+        _rate(rest, board, router)
+    elif cmd == "open":
+        _open(args, workdir) if args else say("[grey50]--open FILE or URL (paths from the project folder)[/]")
+    elif cmd in ("max", "normal"):
+        a.max = cmd == "max"
+        if not a.max:
+            router.quota.allowed.clear()
+        say("[bold yellow]Max mode[/][yellow] for runs you start from now on: best models, top effort, every task "
+            "reviewed, no stop limits. --normal to go back.[/]" if a.max else
+            "[grey50]Normal mode for runs you start from now on; stop limits are back on.[/]")
+    else:
+        say(f"[grey50]No command --{escape(cmd)}. --help lists them.[/]")
 
 
 def _start(goal: str, a, workdir: Path, board: Board, claims: Claims, label: str = "") -> None:
@@ -312,8 +384,9 @@ def _job(job: dict, goal: str, plan_file, a, workdir: Path, board: Board, claims
             context += ("\n\n## Already running in this session\nDon't redo this work. If a task needs one of these "
                         "tasks' results (e.g. a file it is still writing), list it in depends_on exactly as shown, "
                         "like \"1/rules\", and it will wait for it.\n" + board.summary())
+        _use_mode(router, a)
         with _heartbeat(f"{n} ·") as step:
-            plan = build_plan(goal, router, workdir, plan_file, a.planner, context, progress=step)
+            plan = build_plan(goal, router, workdir, plan_file, a.planner, context, progress=step, max_mode=a.max)
         for t in plan.tasks:
             bad = [d for d in t.depends_on if "/" in d and not _known(d, board)]
             if bad:
@@ -335,12 +408,12 @@ def _job(job: dict, goal: str, plan_file, a, workdir: Path, board: Board, claims
                 + _allow_hint(router.quota))
         run_dir = _new_run_dir(workdir)
         dash = Dashboard(plan, router.quota, router.usable, run_dir, notify=board.notify,
-                         board=board, title=f"{n} · {plan.name}", ref=str(n))
+                         board=board, title=f"{n} · {plan.name}" + (" · max" if a.max else ""), ref=str(n))
         job["dash"], job["state"] = dash, "running"
         board.report()
         job["results"] = run_plan(plan, router.quota, workdir, run_dir, max_workers=a.workers, timeout_s=a.timeout * 60,
                  use_panes=in_rex() and not a.headless, auto=not a.ask, ui=dash, router=router,
-                 review_mode=a.review, claims=claims, stop=job["stop"], external=board.results)
+                 review_mode="all" if a.max else a.review, claims=claims, stop=job["stop"], external=board.results)
         failed, msg = dash.outcome()
         job["state"] = "stopped" if job["stop"].is_set() else "failed" if failed else "done"
         used = tokens.short(tokens.count(dash.used()))
@@ -353,7 +426,7 @@ def _job(job: dict, goal: str, plan_file, a, workdir: Path, board: Board, claims
                           (" · needs you" if needs else "", "yellow")))
         say(Markdown(wrap))
         say(f"[{'yellow' if failed else 'green'}]{'⚠' if failed else '✓'} {n} · {msg}[/] [grey50]"
-            f"{f'· {used} tokens ' if used else ''}· {run_dir} · rate it: good / bad {n}[/]")
+            f"{f'· {used} tokens ' if used else ''}· {run_dir} · rate it: --good / --bad {n}[/]")
         if board.notify and time.monotonic() - dash.t0 >= PHONE_AFTER_S:
             phone(("⚠ " if failed else "✅ ") + msg + (" · it needs you to check something" if for_you_any(job["results"]) else ""))
     except Exception as exc:  # a broken run is reported, never takes the prompt down
@@ -391,6 +464,15 @@ def wrap_up(plan, results: dict) -> str:
     out += ("\n\nTell me how it went (\"looks good, next\", or what's wrong)." if asks
             else "\n\nSay \"next\" or press Enter to go on." if plan.later else "")
     return out
+
+
+def _use_mode(router: TaskRouter, a) -> None:
+    """--max: route like critical work everywhere and lift every stop limit (real limits still apply)."""
+    router.max_mode = a.max
+    if a.max:
+        for cli, ok in router.usable.items():
+            if ok:
+                router.quota.allow(cli)
 
 
 def _known(ref: str, board: Board) -> bool:
@@ -433,11 +515,11 @@ ALLOW_NAMES = {"codex": "codex", "claude": "claude", "antigravity": "agy", "agy"
 
 
 def _allow_hint(quota) -> str:
-    """' Type allow codex…' when a tool is paused by its stop limit only, else ''."""
+    """' Type --allow codex…' when a tool is paused by its stop limit only, else ''."""
     held = quota.held_back()
     if not held:
         return ""
-    names = " or ".join(f"allow {TAB_NAMES.get(c, c).lower()}" for c in held)
+    names = " or ".join(f"--allow {TAB_NAMES.get(c, c).lower()}" for c in held)
     return f" Type {names} to let it go past its stop limit."
 
 
@@ -446,7 +528,7 @@ def _allow(line: str, router: TaskRouter) -> None:
     name = (line.split()[1:] or [""])[0].lower()
     cli = ALLOW_NAMES.get(name)
     if cli is None:
-        return say("[grey50]Which one? allow codex, allow claude or allow antigravity.[/]")
+        return say("[grey50]Which one? --allow codex, --allow claude or --allow antigravity.[/]")
     router.quota.allow(cli)
     say(f"[yellow]{TAB_NAMES.get(cli, cli)} may now use the rest of its allowance, past its stop limit, until you "
         "exit. Its real limit still stops it.[/]")
@@ -588,7 +670,8 @@ def _batch(goal, a, router, workdir, previous, continuation):
     try:
         rex_status("working", "planning")
         with console.status(f"[grey62]Planning with the best-value model for {a.planner}-difficulty planning…[/]", spinner="dots"):
-            plan = build_plan(goal, router, workdir, a.plan_file, a.planner, context)
+            _use_mode(router, a)
+            plan = build_plan(goal, router, workdir, a.plan_file, a.planner, context, max_mode=a.max)
             if any("/" in d for t in plan.tasks for d in t.depends_on):
                 raise ValueError("cross-run dependencies require a live session")
     except (RuntimeError, ValueError, OSError) as exc:
@@ -623,7 +706,7 @@ def _batch(goal, a, router, workdir, previous, continuation):
           if live else PlainLog()) as ui:
         results = run_plan(plan, router.quota, workdir, run_dir, dry_run=a.dry_run, max_workers=a.workers,
                            timeout_s=a.timeout * 60, use_panes=panes, auto=not a.ask, ui=ui,
-                           router=router, review_mode=getattr(a, "review", "auto"))
+                           router=router, review_mode="all" if a.max else getattr(a, "review", "auto"))
     if any(x.status not in ("success", "dry_run") for x in results.values()):
         return 1, None
     if not plan.later or a.dry_run:

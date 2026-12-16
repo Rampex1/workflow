@@ -18,6 +18,8 @@ COST_WEIGHT = {"low": 2.0, "medium": 1.0, "high": 0.8, "critical": 0.0}  # high:
 MIN_SKILL = {"low": 3, "medium": 5, "high": 7, "critical": 8}
 GOOD_ENOUGH = {"low": 6, "medium": 8, "high": 10, "critical": 10}  # skill above this earns nothing extra
 EFFORT = {"low": "low", "medium": "medium", "high": "high", "critical": "xhigh"}
+MAX_LEARN_SHARE = 0.5  # --max: the track record comes mostly from easy work cheap models were given, so it only
+#                        tips close calls instead of outweighing skill
 LOW_QUOTA_PCT = 25.0  # below this, only critical work may use the CLI without penalty
 LEARN_MAX = 2.0  # most a model's track record can move its score, either way
 LEARN_PRIOR = 5  # results it takes before the track record counts half
@@ -68,6 +70,7 @@ class TaskRouter:
         self.models = models
         self.quota = quota
         self.outcomes = outcomes or Outcomes()
+        self.max_mode = False  # --max: every task routed and run like critical work (best model, top effort)
         self.usable = {cli: usable(cli) for cli in {m.cli for m in models}}
 
     def skills(self) -> list[str]:
@@ -81,10 +84,11 @@ class TaskRouter:
             left = self.quota.remaining(m.cli)
             if not self.usable[m.cli] or fit < MIN_SKILL[complexity] or left <= 0:
                 continue
-            score = (min(fit, GOOD_ENOUGH[complexity]) - COST_WEIGHT[complexity] * m.cost
-                     + self.outcomes.adjust(m.id, skill))
-            if left < LOW_QUOTA_PCT and complexity != "critical":
+            w = "critical" if self.max_mode else complexity  # weights and effort; the skill floor stays
+            score = (min(fit, GOOD_ENOUGH[w]) - COST_WEIGHT[w] * m.cost
+                     + self.outcomes.adjust(m.id, skill) * (MAX_LEARN_SHARE if self.max_mode else 1))
+            if left < LOW_QUOTA_PCT and w != "critical":
                 score -= 3.0
-            effort = EFFORT[complexity] if m.efforts else ""
+            effort = EFFORT[w] if m.efforts else ""
             routes.append(Route(m.cli, m.arg, m.id, effort, round(score, 2), m.prompt_prefix))
         return sorted(routes, key=lambda r: r.score, reverse=True)

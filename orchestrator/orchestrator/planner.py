@@ -12,6 +12,20 @@ from .models import COMPLEXITIES, TaskNode, TaskPlan
 from .router import TaskRouter
 
 MAX_TASKS = 5  # per plan: a big goal is done a slice at a time, so one prompt can't spend a whole week
+MAX_MODE_TASKS = 10  # --max: usage doesn't matter, so a plan may take more of the goal at once
+MAX_NOTE = """
+
+## Max mode: quality over usage
+The user has no usage limits for this and needs production-quality work. Ignore the advice above to keep
+tasks short for usage's sake (still split where it helps quality), use up to {max_tasks} tasks, and have
+every task run the project's full test suite and build, verify its work end to end the way a user would,
+and handle edge cases and errors, not just the happy path."""
+FINAL_CHECK_MIN = 3  # normal mode adds a final check to plans with at least this many tasks that change files
+FINAL_CHECK = """All the other tasks of this plan are done. Check the result as a whole against the goal below:
+build it, run the full test suite, and try it the way the user would. Look for what checking each task on
+its own misses: pieces that don't fit together, things the goal asks for that nothing did, regressions.
+{fix}
+Goal: {goal}"""
 
 PLAN_PROMPT = """You are a planner. Split the goal into small tasks that can run on separate AI agents.
 Usage limits are tight: one long agent task can use up a tool's whole 5-hour allowance. So:
@@ -120,7 +134,8 @@ def parse_tasks(raw: str, skills: list[str]) -> tuple[str, list[TaskNode], str]:
 
 
 def build_plan(goal: str, router: TaskRouter, workdir: Path, plan_file: Path | None = None,
-               planner_complexity: str = "medium", context: str = "", progress=lambda msg: None) -> TaskPlan:
+               planner_complexity: str = "medium", context: str = "", progress=lambda msg: None,
+               max_mode: bool = False) -> TaskPlan:
     """progress(msg) hears each step: which model is planning, and why it moved on to the next."""
     skills = router.skills()
     if plan_file:
@@ -132,6 +147,8 @@ def build_plan(goal: str, router: TaskRouter, workdir: Path, plan_file: Path | N
         for r in routes[:3]:
             progress(f"planning with {r.model_id}")
             prompt = PLAN_PROMPT.format(skills=", ".join(skills), goal=goal, context=context, max_tasks=MAX_TASKS)
+            if max_mode:
+                prompt += MAX_NOTE.format(max_tasks=MAX_MODE_TASKS)
             res = execute("plan", r.cli, r.model, prompt,
                           workdir, effort=r.effort, read_only=True, schema=plan_schema(skills), timeout_s=600)
             if res.status != "success":
@@ -149,6 +166,27 @@ def build_plan(goal: str, router: TaskRouter, workdir: Path, plan_file: Path | N
                 progress(f"{r.model_id} gave an unusable plan")
         if tasks is None:
             raise RuntimeError("No model could plan this goal.\n" + "\n".join(errors or ["no route for 'planning' (all quotas spent?)"]))
+    check = final_check(tasks, goal, max_mode)
+    if check:
+        tasks.append(check)
     for t in tasks:
         t.routes = router.route(t.skill, t.complexity)
     return TaskPlan(goal=goal, name=name, planner=planner, tasks=tasks, later=later)
+
+
+def final_check(tasks: list[TaskNode], goal: str, max_mode: bool) -> TaskNode | None:
+    """A last task that checks the whole result, since reviews only see one task at a time. Always in max
+    mode (and it may fix what it finds); in normal mode only for plans of FINAL_CHECK_MIN+ tasks that change
+    files, and read-only. None if the plan already ends in a task that waits on all the others."""
+    writers = [t for t in tasks if not t.read_only]
+    if not writers or (not max_mode and len(writers) < FINAL_CHECK_MIN):
+        return None
+    ids = {t.id for t in tasks}
+    if any(ids - {t.id} <= set(t.depends_on) for t in tasks if len(tasks) > 1):
+        return None
+    fix = ("Fix the problems you find (it's your job to leave it working), then list anything you couldn't fix "
+           "under \"For you\"." if max_mode else
+           "Don't change anything: list each problem, with where it is, under \"For you\".")
+    return TaskNode(id="final-check" if "final-check" not in ids else "final-check-2", title="Check the whole result",
+                    skill="debugging", complexity="high", prompt=FINAL_CHECK.format(fix=fix, goal=goal),
+                    depends_on=sorted(ids), read_only=not max_mode, writes=["."] if max_mode else [])

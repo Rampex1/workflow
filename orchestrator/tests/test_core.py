@@ -636,3 +636,47 @@ def test_opening_a_file_needs_no_agent(monkeypatch, tmp_path):
     cli._triage("open the file", None, tmp_path, Board(R.quota, {}), None)
     assert opened == [["open", str(tmp_path / "docs" / "production.md")]] and not started
     assert any("couldn't find nope.md" in str(s) for s in said)
+
+
+def test_max_mode_picks_the_best_model_at_top_effort(tmp_path):
+    r = router(tmp_path, CHEAP, PRICEY)
+    assert r.route("coding", "low")[0].model_id == "cheap"
+    r.max_mode = True
+    best = r.route("coding", "low")[0]
+    assert best.model_id == "pricey" and best.effort == "xhigh"
+
+
+def test_final_check_waits_on_the_whole_plan():
+    from orchestrator.planner import final_check
+    t = lambda i, ro=False, deps=(): TaskNode(i, i, "coding", "medium", "p", depends_on=list(deps), read_only=ro)
+    assert final_check([t("a"), t("b")], "g", max_mode=False) is None  # too small for normal mode
+    check = final_check([t("a"), t("b"), t("c")], "g", max_mode=False)
+    assert check.depends_on == ["a", "b", "c"] and check.read_only and "Don't change anything" in check.prompt
+    fixer = final_check([t("a")], "g", max_mode=True)
+    assert not fixer.read_only and fixer.writes == ["."] and "Fix the problems" in fixer.prompt
+    assert final_check([t("a"), t("b"), t("c"), t("it", deps="abc")], "g", max_mode=True) is None  # already has one
+    assert final_check([t("r", ro=True)], "g", max_mode=True) is None  # nothing changed files
+
+
+def test_commands_start_with_dashes_so_words_stay_messages(monkeypatch, tmp_path):
+    import argparse
+    import orchestrator.cli as cli
+    from orchestrator.ui import Board
+    said, opened = [], []
+    monkeypatch.setattr(cli, "say", said.append)
+    monkeypatch.setattr(cli, "_open", lambda targets, w: opened.append(targets))
+    q = QuotaStore(tmp_path / "q.json")
+
+    class R:
+        quota = q
+    a = argparse.Namespace(max=False)
+    board = Board(q, {})
+    cli._command("--max", a, tmp_path, board, R)
+    assert a.max and "Max mode" in str(said[-1])
+    q.allow("codex")
+    cli._command("--normal", a, tmp_path, board, R)
+    assert not a.max and not q.allowed
+    cli._command('--open "docs/my guide.md" https://x.io', a, tmp_path, board, R)
+    assert opened == [["docs/my guide.md", "https://x.io"]]
+    cli._command("--nope", a, tmp_path, board, R)
+    assert "No command --nope" in str(said[-1])

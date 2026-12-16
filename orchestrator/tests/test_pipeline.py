@@ -152,7 +152,7 @@ def test_bounded_goals(tmp_path, setup, monkeypatch, limit, repeat, expected):
     from orchestrator.models import TaskNode, TaskPlan
     contexts = []
 
-    def plan(goal, router, root, file, level, context):
+    def plan(goal, router, root, file, level, context, **kw):
         contexts.append(context)
         key = "one" if repeat or len(contexts) == 1 else "two"
         t = TaskNode(key, key, "coding", "high", key,
