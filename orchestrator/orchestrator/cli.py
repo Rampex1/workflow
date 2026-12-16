@@ -477,7 +477,8 @@ def _job(job: dict, goal: str, plan_file, a, workdir: Path, board: Board, claims
         job["state"] = "stopped" if job["stop"].is_set() else "failed" if failed else "done"
         used = tokens.short(tokens.count(dash.used()))
         wrap = wrap_up(plan, job["results"])
-        if failed and (hint := _allow_hint(router.quota)):
+        hint = _allow_hint(router.quota) if failed else ""
+        if hint:
             wrap += f"\n\n{hint.strip()}"
         board.said("Orchestrator", f"run {n} ended: {msg}\n{wrap}")
         needs = for_you_any(job["results"])
@@ -488,7 +489,8 @@ def _job(job: dict, goal: str, plan_file, a, workdir: Path, board: Board, claims
             f"{f'· {used} tokens ' if used else ''}· {run_dir} · rate it: --good / --bad {n}[/]")
         buttons = _allow_buttons(router.quota) if failed else []
         if board.notify and (job.get("phone") or buttons or time.monotonic() - dash.t0 >= PHONE_AFTER_S):
-            _to_phone(f"{'⚠' if failed else '✅'} {n} · {plan.name}: {msg}\n\n{wrap}", buttons)
+            shown = wrap.replace(hint.strip(), "Tap the button to let it go past its stop limit.") if buttons and hint else wrap
+            _to_phone(f"{'⚠' if failed else '✅'} {n} · {plan.name}: {msg}\n\n{shown}", buttons)
     except Exception as exc:  # a broken run is reported, never takes the prompt down
         job["state"] = "failed"
         say(f"[red]{n} · {type(exc).__name__}: {exc}[/]")
