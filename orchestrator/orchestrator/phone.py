@@ -71,12 +71,15 @@ def where(block: str = "") -> str:
     return f"📍 {place} · {folder}" if place else f"📍 {folder}"
 
 
-def send(text: str, route: str = "", block: str = "") -> int | None:
+def send(text: str, route: str = "", block: str = "", buttons=()) -> int | None:
     """Message your phone, headed with where it comes from (block: the pane it's about, default this one);
-    a reply to it goes to `route`. Returns the message id, None if not set up."""
+    a reply to it goes to `route`, and so does a tapped button's text (buttons: (label, text) pairs).
+    Returns the message id, None if not set up."""
     try:
         text = f"{where(block)}\n{text}"
-        msg = api("sendMessage", chat_id=config()["TELEGRAM_CHAT_ID"], text=text[:4000])["result"]["message_id"]
+        extra = {"reply_markup": {"inline_keyboard": [[{"text": label, "callback_data": data[:64]}]
+                                                      for label, data in buttons]}} if buttons else {}
+        msg = api("sendMessage", chat_id=config()["TELEGRAM_CHAT_ID"], text=text[:4000], **extra)["result"]["message_id"]
     except (OSError, KeyError, ValueError):
         return None
     if route:
@@ -213,15 +216,19 @@ def deliver(route: str, text: str, button: bool = False) -> str:
 
 
 def handle(update: dict, chat: str) -> None:
-    if (cq := update.get("callback_query")):  # the Continue button on a paused Claude session
+    if (cq := update.get("callback_query")):  # a button: Continue on a paused Claude session, or an orchestrator's
         msg = cq.get("message") or {}
         if str(msg.get("chat", {}).get("id")) != chat:
             return
-        route = _route(msg.get("message_id"))
-        api("answerCallbackQuery", callback_query_id=cq["id"], text="Continuing" if route else "Too late")
+        route, data = _route(msg.get("message_id")), cq.get("data") or ""
+        api("answerCallbackQuery", callback_query_id=cq["id"],
+            text=("Continuing" if data == "go" else "Sent") if route else "Too late")
         if route:
-            api("editMessageReplyMarkup", chat_id=chat, message_id=msg["message_id"])
-            deliver(route, "continue", button=True)
+            api("editMessageReplyMarkup", chat_id=chat, message_id=msg["message_id"])  # one tap only
+            try:
+                deliver(route, "continue" if data == "go" else data, button=data == "go")
+            except Exception as exc:
+                api("sendMessage", chat_id=chat, text=f"⚠ Didn't get through: {exc}"[:4000])
         return
     msg = update.get("message") or {}
     if str(msg.get("chat", {}).get("id")) != chat:

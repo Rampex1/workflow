@@ -42,12 +42,12 @@ ACTIVE = ("running", "reviewing", "needs you")
 PHONE_AFTER_S = 300  # message the end of a run only if it ran this long (you've probably walked away)
 
 
-def phone(text: str, route: str = "", block: str = "") -> None:
+def phone(text: str, route: str = "", block: str = "", buttons=()) -> None:
     """Message your phone through the /notify Telegram bot, in the background. Silent if it isn't set up.
     With the phone listener on (`orchestrate phone`), a reply to it goes to `route` (see phone.py). block: the
     pane it's about, for the "where" line (default: this one)."""
     from .phone import send
-    threading.Thread(target=send, args=(text.replace("**", ""), route, block or ""), daemon=True).start()
+    threading.Thread(target=send, args=(text.replace("**", ""), route, block or "", buttons), daemon=True).start()
 
 
 def short_model(model: str) -> str:

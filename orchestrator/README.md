@@ -53,6 +53,7 @@ Each tool gets its own tab, named after the plan ("YouTube Video (Codex)"), with
 **From your phone.** `orchestrate phone --install` (once) keeps a listener for that bot running on your Mac (a launchd agent; it starts at login). Then, in Telegram:
 - Every message starts with where it comes from: `📍 Youtube › YouTube Video (Codex) · faceless-yt` (Rex session › tab, as your sidebar shows it · project folder).
 - **Reply** to any message from the bot and your reply goes back where it came from: to an agent waiting in a pane (typed in, then Enter; for a menu, send the option's number), to the orchestrator (a run's end, an answer), or to a Claude Code session with `/notify on`.
+- **Buttons:** when a run stops because a tool hit its stop limit, its message has an **Allow Codex and continue** button: tap it and the run goes on past that limit. Commands work typed too: send `--allow codex`, `--status`, `--stop 2`, `--max`…
 - **Send a new message**, or a **voice note** (transcribed on this Mac; the bot shows what it heard), and the orchestrator's front desk reads it as if you'd typed it: it answers you there, or starts the work and messages you when it's done, with anything it needs from you. If no orchestrator is running, it starts one in a new Rex session ("phone"), in the project you used last.
 
 The Mac has to be awake. Only your own chat counts, and what you send runs with the agents' access, as if typed at the Mac. Log: `~/.claude/notify-phone.d/bridge.log`. To turn it off: `launchctl bootout gui/$(id -u)/local.orchestrate-phone`.

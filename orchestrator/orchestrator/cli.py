@@ -386,13 +386,37 @@ def _phone_inbox(inbox: Path, a, workdir: Path, board: Board, claims: Claims) ->
             continue
         for line in lines:
             say(Text.assemble(("📱 ", "bold #d97757"), line))
+            if line.startswith("--"):  # a command, typed or from a button
+                _phone_command(line, a, workdir, board, claims)
+                continue
             board.said("You (from your phone)", line)
             threading.Thread(target=_triage, args=(line, a, workdir, board, claims, True), daemon=True).start()
 
 
-def _to_phone(text: str) -> None:
-    """A message your phone can reply to: the reply comes back to this prompt."""
-    phone(text, f"orch {os.getpid()}")
+def _phone_command(line: str, a, workdir: Path, board: Board, claims: Claims) -> None:
+    """A -- command from your phone. --allow also continues the last run: it was held back by that limit."""
+    router = _router(refresh=False)
+    _command(line, a, workdir, board, router)
+    cmd, *args = line[2:].split()
+    cli = ALLOW_NAMES.get(args[0].lower()) if cmd == "allow" and args else None
+    if cli:
+        _to_phone(f"✓ {TAB_NAMES.get(cli, cli)} may go past its stop limit until the orchestrator exits. Continuing the run.")
+        _start("", a, workdir, board, claims, from_phone=True)
+    elif cmd == "status":
+        _to_phone(board.summary())
+    else:
+        _to_phone(f"✓ Did {line} (see your Mac for anything it printed).")
+
+
+def _to_phone(text: str, buttons=()) -> None:
+    """A message your phone can reply to: the reply (or a tapped button) comes back to this prompt."""
+    phone(text, f"orch {os.getpid()}", buttons=buttons)
+
+
+def _allow_buttons(quota) -> list[tuple[str, str]]:
+    """One button per tool held back only by its stop limit: tap to allow it and continue the run."""
+    return [(f"Allow {TAB_NAMES.get(c, c)} and continue", f"--allow {TAB_NAMES.get(c, c).lower()}")
+            for c in quota.held_back()]
 
 
 def _start(goal: str, a, workdir: Path, board: Board, claims: Claims, label: str = "", from_phone: bool = False) -> None:
@@ -462,8 +486,9 @@ def _job(job: dict, goal: str, plan_file, a, workdir: Path, board: Board, claims
         say(Markdown(wrap))
         say(f"[{'yellow' if failed else 'green'}]{'⚠' if failed else '✓'} {n} · {msg}[/] [grey50]"
             f"{f'· {used} tokens ' if used else ''}· {run_dir} · rate it: --good / --bad {n}[/]")
-        if board.notify and (job.get("phone") or time.monotonic() - dash.t0 >= PHONE_AFTER_S):
-            _to_phone(f"{'⚠' if failed else '✅'} {n} · {plan.name}: {msg}\n\n{wrap}")
+        buttons = _allow_buttons(router.quota) if failed else []
+        if board.notify and (job.get("phone") or buttons or time.monotonic() - dash.t0 >= PHONE_AFTER_S):
+            _to_phone(f"{'⚠' if failed else '✅'} {n} · {plan.name}: {msg}\n\n{wrap}", buttons)
     except Exception as exc:  # a broken run is reported, never takes the prompt down
         job["state"] = "failed"
         say(f"[red]{n} · {type(exc).__name__}: {exc}[/]")

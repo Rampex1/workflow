@@ -711,3 +711,36 @@ def test_phone_messages_go_where_they_belong(monkeypatch, tmp_path):
     assert phone.take(inbox) == ["make the logo bigger", "and darker"] and phone.take(inbox) == []
     phone.unregister()
     assert (tmp_path / "orch" / "last").read_text() == str(tmp_path / "proj")
+
+
+def test_allow_button_on_the_phone_allows_and_continues(monkeypatch, tmp_path):
+    import argparse
+    import orchestrator.cli as cli
+    from orchestrator import phone
+    from orchestrator.ui import Board
+    monkeypatch.setattr(phone, "ORCH", tmp_path / "orch")
+    monkeypatch.setattr(phone, "ROUTES", tmp_path / "routes")
+    monkeypatch.setattr(phone, "config", lambda: {"TELEGRAM_CHAT_ID": "7", "TELEGRAM_TOKEN": "t"})
+    monkeypatch.setattr(phone, "where", lambda block="": "📍 here")
+    calls = []
+    monkeypatch.setattr(phone, "api", lambda method, **p: calls.append((method, p)) or {"result": {"message_id": 41}})
+    q = QuotaStore(tmp_path / "q.json")
+    monkeypatch.setattr(q, "held_back", lambda: ["codex"])
+    # the run's end message carries the button, routed back to this orchestrator
+    inbox = phone.register(tmp_path)
+    phone.send("⚠ 1 · README: stopped", f"orch {os.getpid()}", buttons=cli._allow_buttons(q))
+    keyboard = calls[-1][1]["reply_markup"]["inline_keyboard"]
+    assert keyboard == [[{"text": "Allow Codex and continue", "callback_data": "--allow codex"}]]
+    # the tap reaches the listener, which hands it to this orchestrator's inbox
+    phone.handle({"callback_query": {"id": "c", "data": "--allow codex",
+                                     "message": {"message_id": 41, "chat": {"id": 7}}}}, "7")
+    assert phone.take(inbox) == ["--allow codex"]
+    phone.unregister()
+    # the orchestrator allows Codex and continues the last run
+    started, sent = [], []
+    monkeypatch.setattr(cli, "_router", lambda refresh=True: type("R", (), {"quota": q})())
+    monkeypatch.setattr(cli, "say", lambda *x: None)
+    monkeypatch.setattr(cli, "_start", lambda goal, *x, **k: started.append((goal, k)))
+    monkeypatch.setattr(cli, "_to_phone", lambda text, buttons=(): sent.append(text))
+    cli._phone_command("--allow codex", argparse.Namespace(max=False), tmp_path, Board(q, {}), None)
+    assert "codex" in q.allowed and started == [("", {"from_phone": True})] and "Continuing" in sent[0]
