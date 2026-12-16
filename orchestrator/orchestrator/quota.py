@@ -15,6 +15,8 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from .storage import atomic_json
+
 RATE_LIMIT_MARKERS = (
     "rate limit", "rate_limit", "too many requests", "quota exceeded", "usage limit",
     "limit reached", "credit balance is too low", "insufficient_quota", "resource_exhausted",
@@ -52,8 +54,13 @@ def read_codex(sessions: Path = Path.home() / ".codex" / "sessions") -> list[dic
     files = sorted(sessions.rglob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True) if sessions.exists() else []
     for f in files[:5]:
         for line in reversed(f.read_text(encoding="utf-8", errors="ignore").splitlines()):
-            if '"rate_limits"' in line and (windows := codex_windows(json.loads(line))):
-                return windows
+            if '"rate_limits"' in line:
+                try:
+                    windows = codex_windows(json.loads(line))
+                except (ValueError, TypeError):
+                    continue  # live session logs may end with an incomplete write
+                if windows:
+                    return windows
     return None
 
 
@@ -128,7 +135,7 @@ class QuotaStore:
 
     def _save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(self.data, indent=2) + "\n")
+        atomic_json(self.path, self.data)
 
     def refresh_live(self, max_age_s: float = 0) -> None:
         with self._lock:

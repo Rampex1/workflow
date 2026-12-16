@@ -19,7 +19,10 @@ Usage limits are tight: one long agent task can use up a tool's whole 5-hour all
   one document, one asset set). Never give an agent a whole milestone, a full QA pass, or "finish X".
 - Plan at most {max_tasks} tasks. If the goal needs more, plan only the first and most useful part now and
   describe the rest in "later" (one or two sentences); the user runs it next. Otherwise "later" is "".
-- Tell each agent to check only what it changed (the relevant tests, not the whole suite).
+- Give each task observable acceptance criteria, relevant tests and an explicit failure case. Require the
+  agent to report commands run, actual results and any checks it could not perform.
+- For related changes, make integration verification depend on every producer. Include tests and shared
+  configuration in write sets. Preserve existing user edits. Never assume permission to publish or deploy.
 Each task gets one skill from: {skills}.
 Complexity is about how hard the work is, not how big it is. Tag it honestly so cheap models get easy work:
 - low: mechanical edits, boilerplate, formatting, simple lookups
@@ -62,9 +65,13 @@ def plan_schema(skills: list[str]) -> dict:
 
 def waves(tasks: list[TaskNode]) -> list[list[str]]:
     """Topological layers; raises on duplicates, unknown deps and cycles."""
-    ids = {t.id for t in tasks}
+    for t in tasks:
+        if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,79}", t.id):
+            raise ValueError(f"unsafe task id: {t.id!r}")
+    ids = {t.id.casefold() for t in tasks}
     if len(ids) != len(tasks):
         raise ValueError("duplicate task ids")
+    ids = {t.id for t in tasks}
     # "1/rules" = task rules of run 1, already going in this session: the runner waits on it, not the plan
     remaining = {t.id: {d for d in t.depends_on if "/" not in d} for t in tasks}
     for tid, deps in remaining.items():
@@ -86,9 +93,20 @@ def waves(tasks: list[TaskNode]) -> list[list[str]]:
 def parse_tasks(raw: str, skills: list[str]) -> tuple[str, list[TaskNode], str]:
     m = re.search(r"\{.*\}", raw, flags=re.DOTALL)
     payload = json.loads(m.group(0) if m else raw)
+    if not isinstance(payload, dict) or not isinstance(payload.get("tasks"), list):
+        raise ValueError("expected a tasks array")
     items = payload["tasks"]
     tasks = []
     for it in items:
+        if not isinstance(it, dict) or any(not isinstance(it.get(k), str) or not it[k].strip()
+                                            for k in ("id", "title", "skill", "complexity", "prompt")):
+            raise ValueError("each task needs an id, title, skill, complexity and prompt")
+        if not isinstance(it.get("read_only", False), bool):
+            raise ValueError("read_only must be boolean")
+        for field in ("depends_on", "writes"):
+            values = it.get(field, [])
+            if not isinstance(values, list) or any(not isinstance(v, str) or not v.strip() for v in values):
+                raise ValueError(f"{field} must be a list of strings")
         if it["skill"] not in skills or it["complexity"] not in COMPLEXITIES:
             raise ValueError(f"bad skill/complexity in task {it.get('id')}")
         tasks.append(TaskNode(id=str(it["id"]), title=it["title"], skill=it["skill"],

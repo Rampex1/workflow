@@ -8,6 +8,8 @@ import shutil
 import threading
 from pathlib import Path
 
+from .storage import atomic_json
+
 from .models import Complexity, ModelProfile, Route
 from .quota import QuotaStore
 
@@ -39,7 +41,7 @@ class Outcomes:
             e["sum"] = round(e["sum"] + OUTCOME[outcome], 2)
             if self.path:
                 self.path.parent.mkdir(parents=True, exist_ok=True)
-                self.path.write_text(json.dumps(self.data, indent=1, sort_keys=True) + "\n")
+                atomic_json(self.path, self.data)
 
     def adjust(self, model_id: str, skill: str) -> float:
         """Score nudge from the track record: up to ±LEARN_MAX, small until there are a few results."""

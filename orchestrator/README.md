@@ -44,6 +44,57 @@ Each tool gets its own tab, named after the plan ("YouTube Video (Codex)"), with
 
 Other commands: `orchestrate plan "goal"` (plan only), `orchestrate quota`, `orchestrate models` (the scores, plus what it has learned), `orchestrate route coding high` (which model would get it). Run `orchestrate run --help` for options: `--review auto|all|off`, `--ask` (agents ask before shell commands), `--headless` (no panes, for scripts), `--workers`, `--timeout`, `--plan-file`, `--dry-run`.
 
+## One-command runs
+
+For a software goal, launch once from the project root. Replace the test command with your project's own.
+
+```sh
+orchestrate run "Fix the CSV import bug and add a regression test" -y --headless --review all --batches 3 --check "python -m pytest -q"
+```
+
+`--once` exits after one run even in a terminal. `--batches N` implies it and continues while the planner records remaining work. Each batch waits for review. Repeated plans, a handoff requiring your input, or reaching the limit with work remaining stop with exit code 2. A task or final check failure returns 1. Use `--check` for a local command, passed as arguments without shell expansion. A final check runs once after the goal completes. The default interactive prompt is unchanged.
+
+### Repeatable software pipelines
+
+For a job with known steps, save this example as `release.json` in a trusted checkout. Adjust the prompts and file paths for your project.
+
+```json
+{
+  "name": "Release notes",
+  "inputs": ["CHANGELOG.md"],
+  "tasks": [
+    {"id":"draft","title":"Draft notes","skill":"writing","complexity":"high",
+     "prompt":"Summarize the newest changelog section for users in notes.md. Preserve version numbers and breaking changes.",
+     "writes":["notes.md"],"outputs":["notes.md"]},
+    {"id":"audit","title":"Verify notes","skill":"review","complexity":"high",
+     "prompt":"Compare notes.md with CHANGELOG.md. Document supporting lines in audit.md. Start FAILED: for any unsupported claim.",
+     "depends_on":["draft"],"writes":["audit.md"],"outputs":["audit.md"]}
+  ]
+}
+```
+
+```sh
+orchestrate pipeline release.json --dry-run
+orchestrate pipeline release.json --check "git diff --check"
+```
+
+The pipeline runs immediately, headlessly, without a planning call. Only use recipes you trust. File claims coordinate agents and do not sandbox them. Keep inputs separate from outputs. Declare every required file and all upstream dependencies. Optional `provider` pins the builder to a CLI. A different vendor or model checks every writing task. Missing files or a failed review get one correction round. Persistent issues or unavailable reviewers block downstream work.
+
+Repeat the command to resume. SHA-256 checks cover declared inputs, reviewed output files and the recipe. Unchanged branches are reused. Outputless steps always rerun. Use `--restart draft` for a targeted redo or `--fresh` for a full pass. One pipeline at a time runs per project. Reports and checkpoints live in `.orchestrate/`. A final check runs again on every invocation. If it fails, diagnose and restart the affected producer. Interruptions can leave partial edits, so steps must tolerate retries.
+
+### Not to Scale
+
+```sh
+orchestrate film --dry-run
+orchestrate film
+```
+
+Uses the single ready Friday script in `$FYT_LOOP_HOME` (default `~/fyt-loop`). Specify a number if needed, e.g. `orchestrate film 8`. The weekly clone and video worktree must include the preproduction upgrade that saves `meta.direction` and sets the loop state to `ready`. A dry run lists dependency waves and cached steps. Live execution additionally checks the video branch, claim table and toolkit. Run only against your trusted film checkout.
+
+A live run uses model allowances and the channel's approved ElevenLabs voice and music budget. The channel's own Python environment handles cached voice parts, the credit reserve and music cap. A quick film reuses its flagship's music. Codex creates the identity, timed storyboard, kit, sections, thumbnail pair, full master and screening report. Reviewers can be other providers. The default is two concurrent builders. Use `--restart section-2` to rebuild one section and its dependents, or `--restart covers` for packaging and screening only.
+
+Inspect `work/N/long.mp4`, `videos/N/thumb-{a,b}.jpg` and `experiments/fullanim/vN/notes/screening.md`. Automated checks inspect streams, duration, the full decode, loudness, peak and thumbnail files. The owner still judges the creative result. The command leaves files local and the loop in ready. It does not trigger Shorts, send previews, create a PR, upload, schedule or publish. Do not run the legacy animation pipeline in parallel.
+
 ## How it decides
 
 - **Planning.** A goal becomes at most 5 small tasks of about 15 minutes each. A bigger goal ("finish the milestone") gets its first part done now and the rest shown as "left for later"; press Enter when it's done to plan the next part. One long task on an expensive model can use up a whole 5-hour window.

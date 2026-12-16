@@ -43,6 +43,8 @@ class TaskNode:
     read_only: bool = False
     writes: list[str] = field(default_factory=lambda: ["."])  # files/folders it may change; "." = anything
     routes: list[Route] = field(default_factory=list)
+    outputs: list[str] = field(default_factory=list)
+    provider: str = ""
 
 
 @dataclass(slots=True)

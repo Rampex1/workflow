@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import threading
 import time
@@ -15,6 +16,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
 from . import tokens
+from .storage import atomic_json
 from .adapters import execute
 from .models import ExecutionResult, Route, TaskNode, TaskPlan
 from .panes import CANCELLED, LIMIT_STOP, RexPanes
@@ -80,7 +82,9 @@ def _context(node: TaskNode, results: dict[str, ExecutionResult], run_dir: Path,
 
 
 def _norm(path: str) -> str:
-    p = path.strip()
+    p = os.path.normpath(path.strip()).casefold()
+    if p.startswith(("/", "~", "../")) or p == ".." or any(x in p for x in "*?["):
+        return ""  # conservative claim for patterns and paths outside the project
     while p.startswith("./"):
         p = p[2:]
     return "" if p in ("", ".", "*") else p.rstrip("/")
@@ -139,6 +143,8 @@ class _Run:
         """Try routes in order until one succeeds."""
         errors, used = [], {}
         for r in routes:
+            if self.stop.is_set():
+                return ExecutionResult(node.id, "none", "none", "failed", error=CANCELLED, tokens=used)
             if not self.dry_run and self.quota.remaining(r.cli) <= 0:
                 continue  # at its stop limit (or out): leave the rest for the user
             self.ui.started(node.id, r)
@@ -162,6 +168,8 @@ class _Run:
             first = res.output.lstrip().splitlines()[0] if res.output.strip() else ""
             if res.status == "success" and first.upper().startswith("FAILED"):
                 res.status, res.error = "failed", first
+            if res.status == "success" and not res.output.strip():
+                res.status, res.error = "failed", "agent returned an empty report"
             if res.status != "failed":
                 return res
             if res.error.startswith(LIMIT_STOP):  # the next model finds its half-done changes in the files
@@ -181,7 +189,7 @@ class _Run:
     def wants_review(self, node: TaskNode, res: ExecutionResult) -> bool:
         if self.router is None or self.dry_run or res.status != "success" or node.read_only:
             return False
-        return self.review_mode == "all" or (self.review_mode == "auto" and node.complexity != "low")
+        return self.review_mode in ("all", "strict") or (self.review_mode == "auto" and node.complexity != "low")
 
     def review(self, node: TaskNode, res: ExecutionResult, round_: int) -> dict | None:
         """Ask another vendor (else another model) to check the work. None = nobody could review."""
@@ -190,13 +198,15 @@ class _Run:
         prompt = REVIEW_PROMPT.format(task=node.prompt, report=res.output.strip()[:4000],
                                       files=", ".join(node.writes) if node.writes != ["."] else "anything it changed")
         for r in routes[:2]:
+            if self.stop.is_set():
+                break
             if self.quota.remaining(r.cli) <= 0:
                 continue
             self.ui.reviewing(node.id, r)
             tag, since = tokens.new_tag(), time.time()
             out = execute(f"{node.id}-review", r.cli, r.model, prompt + tokens.tag_line(tag), self.workdir,
                           effort=r.effort, read_only=True, schema=REVIEW_SCHEMA, timeout_s=min(self.timeout_s, 900),
-                          stop=self.stop)
+                          stop=self.stop, over_limit=lambda: self.over_limit(r.cli))
             spent = tokens.read(r.cli, tag, since)
             if spent:
                 res.tokens = tokens.add(res.tokens, {r.cli: spent})
@@ -208,8 +218,13 @@ class _Run:
                 verdict = json.loads(re.search(r"\{.*\}", out.output, re.DOTALL).group(0))
             except (AttributeError, json.JSONDecodeError):
                 continue
+            problems = verdict.get("problems")
+            if (verdict.get("verdict") not in ("pass", "fail") or not isinstance(problems, list)
+                    or not all(isinstance(p, str) and p.strip() for p in problems)
+                    or (verdict["verdict"] == "pass") != (len(problems) == 0)):
+                continue
             verdict["reviewer"] = f"{r.cli}/{r.model}"
-            (self.run_dir / f"{node.id}.review{round_}.json").write_text(json.dumps(verdict, indent=2))
+            atomic_json(self.run_dir / f"{node.id}.review{round_}.json", verdict)
             return verdict
         return None
 
@@ -219,6 +234,9 @@ class _Run:
             outcome = ("passed" if res.review == "passed" else "fixed after review" if res.review == "fixed after review"
                        else "issues left" if res.review.startswith("issues") else "unreviewed")
             self.router.outcomes.record(res.model_id, node.skill, outcome)
+        if res.status == "success" and (res.review.startswith("issues") or
+                (self.review_mode in ("all", "strict") and res.review.startswith("not reviewed"))):
+            res.status, res.error = "failed", res.review
         return res
 
     def _run_node(self, node: TaskNode, results: dict[str, ExecutionResult]) -> ExecutionResult:
@@ -231,17 +249,24 @@ class _Run:
         for round_ in range(FIX_ROUNDS + 1):
             verdict = self.review(node, res, round_)
             if verdict is None:
-                res.review = "not reviewed: no other model had quota"
+                res.review = ("issues left: fix was not verified" if round_ else
+                              "not reviewed: no valid independent verdict")
                 break
             problems = [p for p in verdict.get("problems", []) if p.strip()]
-            if verdict.get("verdict") == "pass":
+            if node.outputs:
+                from .storage import fingerprints
+                try:
+                    fingerprints(self.workdir, node.outputs)
+                except (OSError, ValueError) as exc:
+                    problems.append(str(exc))
+            if verdict.get("verdict") == "pass" and not problems:
                 res.review = "passed" if round_ == 0 else "fixed after review"
                 break
             if round_ == FIX_ROUNDS:
                 res.review = f"issues left: {'; '.join(problems)[:300]}"
                 break
             self.ui.note(f"{node.id}: reviewer found {len(problems)} problem(s); sending it back for a fix")
-            same = [r for r in node.routes if r.model_id == res.model_id]
+            same = sorted(node.routes, key=lambda r: r.model_id != res.model_id)
             fixed = self.attempt(node, same or node.routes,
                                  prompt + FIX_NOTE.format(problems="\n".join(f"- {p}" for p in problems)))
             res.tokens = tokens.add(res.tokens, fixed.tokens)
@@ -257,18 +282,22 @@ class _Run:
 def run_plan(plan: TaskPlan, quota: QuotaStore, workdir: Path, run_dir: Path, *, dry_run=False,
              max_workers=4, timeout_s=3600.0, use_panes=False, auto=True, ui=None, router=None,
              review_mode="auto", claims: Claims | None = None, stop: threading.Event | None = None,
-             external: dict | None = None) -> dict[str, ExecutionResult]:
+             external: dict | None = None, restored=None, checkpoint=None, prepare=None) -> dict[str, ExecutionResult]:
     """Run every task of `plan`. `claims` is shared between runs going at once; setting `stop`
     skips the tasks not started yet and closes the agents' panes. `external` holds the results of
     other runs' tasks as "1/rules", filled in as they finish, for tasks that depend on them."""
     from .ui import PlainLog
     ui = ui or PlainLog()
     waves(plan.tasks)  # validate
+    if external is None and any("/" in d for t in plan.tasks for d in t.depends_on):
+        raise ValueError("cross-run dependencies require a live session")
+    if max_workers < 1 or not 0 < timeout_s < float("inf"):
+        raise ValueError("workers and timeout must be positive")
     run_dir.mkdir(parents=True, exist_ok=True)
     ignore = run_dir.parent / ".gitignore"  # keep run logs out of the project's git, without touching its .gitignore
     if not ignore.exists():
         ignore.write_text("*\n")
-    (run_dir / "plan.json").write_text(json.dumps(plan.to_dict(), indent=2))
+    atomic_json(run_dir / "plan.json", plan.to_dict())
     if not dry_run:
         quota.refresh_live()
     before = quota.used()
@@ -277,8 +306,10 @@ def run_plan(plan: TaskPlan, quota: QuotaStore, workdir: Path, run_dir: Path, *,
     run = _Run(quota, workdir, run_dir, dry_run, timeout_s,
                RexPanes(plan.name, workdir, auto) if use_panes else None, ui, router, review_mode, stop,
                external if external is not None else {})
-    pending = {t.id: t for t in plan.tasks}
-    results: dict[str, ExecutionResult] = {}
+    results: dict[str, ExecutionResult] = dict(restored or {})
+    pending = {t.id: t for t in plan.tasks if t.id not in results}
+    for res in results.values():
+        ui.finished(res)
     running: dict = {}  # future -> task
     # Not a `with` block: on Ctrl-C we return at once and let the watcher threads finish closing panes.
     pool = ThreadPoolExecutor(max_workers=max_workers)
@@ -300,7 +331,13 @@ def run_plan(plan: TaskPlan, quota: QuotaStore, workdir: Path, run_dir: Path, *,
                     ui.finished(results[tid])
                     del pending[tid]
                 elif all(deps) and claims.take((id(plan), tid), node.writes):
-                    running[pool.submit(run.run_node, node, results)] = node
+                    try:
+                        if prepare and not dry_run:
+                            prepare(node)
+                        running[pool.submit(run.run_node, node, results)] = node
+                    except BaseException:
+                        claims.release((id(plan), tid))
+                        raise
                     del pending[tid]
             if not running:
                 if pending:
@@ -315,26 +352,35 @@ def run_plan(plan: TaskPlan, quota: QuotaStore, workdir: Path, run_dir: Path, *,
                     res = fut.result()
                 except Exception as exc:  # a crashed worker fails its task, not the whole run
                     res = ExecutionResult(node.id, "none", "none", "failed", error=f"orchestrator error: {exc!r}")
+                if checkpoint and res.status == "success":
+                    checkpoint(node, res)
                 results[node.id] = res
                 _save(run_dir, results)  # after every task, so a closed run can be resumed
                 ui.finished(res)
-    except KeyboardInterrupt:
-        pool.shutdown(wait=False, cancel_futures=True)
+    except BaseException:
+        stop.set()
+        if run.panes:
+            run.panes.close_all()
         _save(run_dir, results)
         raise
-    pool.shutdown(wait=False)
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
+        for node in running.values():
+            claims.release((id(plan), node.id))
     _save(run_dir, results)
     if not dry_run:
         quota.refresh_live()
         used = {}
-        for res in results.values():
+        for key, res in results.items():
+            if key in (restored or {}):
+                continue
             used = tokens.add(used, res.tokens)
-        (run_dir / "spent.json").write_text(json.dumps({
+        atomic_json(run_dir / "spent.json", {
             "tokens": used,  # this run's agents only, from their own logs
             "quota_pct": quota.spent_since(before),  # whole accounts: includes other runs and your own use meanwhile
-        }, indent=2))
+        })
     return results
 
 
 def _save(run_dir: Path, results: dict[str, ExecutionResult]) -> None:
-    (run_dir / "results.json").write_text(json.dumps({k: v.to_dict() for k, v in results.items()}, indent=2))
+    atomic_json(run_dir / "results.json", {k: v.to_dict() for k, v in results.items()})
