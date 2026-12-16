@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -29,6 +30,7 @@ PIDFILE = D / "bridge.pid"
 TELEGRAM_ENV = Path.home() / ".claude" / "telegram.env"
 START_WAIT_S = 40  # for an orchestrator started from the phone to come up
 LABEL = "local.orchestrate-phone"
+WORKDIR: Path | None = None  # the orchestrator's project folder, once it registers
 
 
 def config() -> dict:
@@ -48,9 +50,30 @@ def api(method: str, wait: float = 15, **params) -> dict:
         return json.load(r)
 
 
-def send(text: str, route: str = "") -> int | None:
-    """Message your phone; a reply to it goes to `route`. Returns the message id, None if not set up."""
+def where(block: str = "") -> str:
+    """Where a message comes from: '📍 Youtube › YouTube Video (Codex) · faceless-yt', that is the Rex
+    session › its tab (unless it has no name of its own) · the project folder."""
+    block = block or os.environ.get("REX_BLOCK", "")
+    parts = []
+    if block:
+        try:
+            run = lambda *argv: subprocess.run(["rex", *argv], capture_output=True, text=True, timeout=10).stdout
+            win = json.loads(run("block", "inspect", block, "--json"))["block"]["window_id"]
+            view = json.loads(run("api", "call", "-s", block, "session.view"))
+            tab = next((w.get("label") or "" for w in view.get("windows", []) if w.get("window_id") == win), "")
+            parts = [view.get("label") or "", "" if re.fullmatch(r"Window [0-9a-f]+", tab) else tab]
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+            pass
+    place = " › ".join(p for p in parts if p)
+    folder = (WORKDIR or Path.cwd()).name
+    return f"📍 {place} · {folder}" if place else f"📍 {folder}"
+
+
+def send(text: str, route: str = "", block: str = "") -> int | None:
+    """Message your phone, headed with where it comes from (block: the pane it's about, default this one);
+    a reply to it goes to `route`. Returns the message id, None if not set up."""
     try:
+        text = f"{where(block)}\n{text}"
         msg = api("sendMessage", chat_id=config()["TELEGRAM_CHAT_ID"], text=text[:4000])["result"]["message_id"]
     except (OSError, KeyError, ValueError):
         return None
@@ -76,6 +99,8 @@ def _alive(pidfile: Path) -> bool:
 
 def register(workdir: Path) -> Path:
     """Called by a starting orchestrator: new phone messages come to it. Returns its inbox."""
+    global WORKDIR
+    WORKDIR = workdir
     ORCH.mkdir(parents=True, exist_ok=True)
     (ORCH / str(os.getpid())).write_text(str(workdir))
     (ORCH / "last").write_text(str(workdir))

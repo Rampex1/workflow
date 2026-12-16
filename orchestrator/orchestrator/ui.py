@@ -42,11 +42,12 @@ ACTIVE = ("running", "reviewing", "needs you")
 PHONE_AFTER_S = 300  # message the end of a run only if it ran this long (you've probably walked away)
 
 
-def phone(text: str, route: str = "") -> None:
+def phone(text: str, route: str = "", block: str = "") -> None:
     """Message your phone through the /notify Telegram bot, in the background. Silent if it isn't set up.
-    With the phone listener on (`orchestrate phone`), a reply to it goes to `route` (see phone.py)."""
+    With the phone listener on (`orchestrate phone`), a reply to it goes to `route` (see phone.py). block: the
+    pane it's about, for the "where" line (default: this one)."""
     from .phone import send
-    threading.Thread(target=send, args=(text.replace("**", ""), route), daemon=True).start()
+    threading.Thread(target=send, args=(text.replace("**", ""), route, block or ""), daemon=True).start()
 
 
 def short_model(model: str) -> str:
@@ -242,7 +243,7 @@ class Dashboard:
                 answer = ("Reply to this to answer it: your reply is typed into its pane, then Enter (for a menu, "
                           "send the option's number)." if block and running() else "Switch to its pane in Rex.")
                 phone(f"🙋 {self.plan.name}: \"{title}\" {reason}.\n\n" + (f"{screen[-1500:]}\n\n" if screen else "")
-                      + answer, f"pane {block}" if block else "")
+                      + answer, f"pane {block}" if block else "", block)
         elif row["status"] == "needs you":
             row.update(status="running", note="")
             self.note(Text.assemble((tid, "bold"), (" is working again", "grey50")))

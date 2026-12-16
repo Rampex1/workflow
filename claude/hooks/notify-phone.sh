@@ -17,6 +17,18 @@ d="$HOME/.claude/notify-phone.d"
 bridge=false
 [ -f "$d/bridge.pid" ] && kill -0 "$(cat "$d/bridge.pid")" 2>/dev/null && bridge=true
 route() { mkdir -p "$d/routes"; echo "$1" > "$d/routes/$2"; }
+# "📍 Rex session › tab · folder" heads every message, so you can tell where it's from (as in phone.py).
+where() {
+  place=""
+  if [ -n "$REX_BLOCK" ]; then
+    w=$(rex block inspect "$REX_BLOCK" --json 2>/dev/null | jq -r '.block.window_id // empty')
+    place=$(rex api call -s "$REX_BLOCK" session.view 2>/dev/null | jq -r --arg w "$w" '[.label,
+      (.windows[]? | select(.window_id == $w) | .label // "" | select(test("^Window [0-9a-f]+$") | not))]
+      | map(select(. != null and . != "")) | join(" › ")' 2>/dev/null)
+  fi
+  folder=$(basename "${CLAUDE_PROJECT_DIR:-$PWD}")
+  if [ -n "$place" ]; then echo "📍 $place · $folder"; else echo "📍 $folder"; fi
+}
 
 # Claude is waiting on a permission prompt: show it, and a reply (the option's number) is typed into the pane.
 if [ "$(printf '%s' "$in" | jq -r .hook_event_name)" = Notification ]; then
@@ -26,7 +38,8 @@ if [ "$(printf '%s' "$in" | jq -r .hook_event_name)" = Notification ]; then
   sleep 1  # let the prompt draw
   screen=$(rex capture -b "$REX_BLOCK" --trim 2>/dev/null | tail -n 14)
   msg=$(curl -s -m 10 "https://api.telegram.org/bot$TELEGRAM_TOKEN/sendMessage" --data-urlencode "chat_id=$TELEGRAM_CHAT_ID" \
-    --data-urlencode "text=🔐 $title: $(printf '%s' "$in" | jq -r .message)
+    --data-urlencode "text=$(where)
+🔐 $title: $(printf '%s' "$in" | jq -r .message)
 
 $screen
 
@@ -56,6 +69,7 @@ esc() { sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
 title=$(cat "$d/$sid")  # from `/notify on <name>`
 [ -n "$title" ] || title=$(basename "${CLAUDE_PROJECT_DIR:-$PWD}")
 title=$(printf '%s' "$title" | esc)
+here=$(where | esc)
 # /notify on asks Claude to end a reply with "⏭ more to do" when work remains.
 paused=$(printf '%s' "$in" | jq -r '.last_assistant_message // "" | test("⏭ more to do\\s*$")')
 # Excerpt: marker dropped, last ~400 chars starting at a line (or word) boundary.
@@ -67,13 +81,15 @@ send() { t=$1; shift; curl -s -m 10 "$api/sendMessage" --data-urlencode "chat_id
   --data-urlencode "parse_mode=HTML" --data-urlencode "text=$t" "$@"; }
 if [ "$paused" = true ]; then
   usage=$(cat "$d/usage.txt" 2>/dev/null)
-  msg=$(send "⏸ <b>$title</b>${usage:+
+  msg=$(send "$here
+⏸ <b>$title</b>${usage:+
 📊 $usage}
 
 $excerpt" --data-urlencode 'reply_markup={"inline_keyboard":[[{"text":"▶ Continue","callback_data":"go"}]]}' \
     | jq -r '.result.message_id // empty')
 else
-  msg=$(send "✅ <b>$title</b>
+  msg=$(send "$here
+✅ <b>$title</b>
 
 $excerpt" | jq -r '.result.message_id // empty')
 fi
