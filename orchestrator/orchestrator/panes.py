@@ -183,5 +183,5 @@ class RexPanes:
             if reason != waiting:
                 waiting = reason
                 if on_wait:
-                    on_wait(reason)
+                    on_wait(reason, block)
         return result("failed", error=f"timed out after {timeout_s:.0f}s; pane left open for you to check")

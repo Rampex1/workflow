@@ -1,4 +1,5 @@
 import json
+import os
 import time
 
 import pytest
@@ -196,7 +197,7 @@ def test_pane_reports_when_agent_waits_on_you(monkeypatch, tmp_path):
                      "tail": lambda b: "", "state": state}.items():
         monkeypatch.setattr(p, name, fn)
     seen = []
-    res = p.execute("t", "claude", "haiku", "low", "do it", False, report, 60, on_wait=seen.append)
+    res = p.execute("t", "claude", "haiku", "low", "do it", False, report, 60, on_wait=lambda reason, block: seen.append(reason))
     assert res.status == "success"
     assert seen == ["wants permission: Run ls?", None, "stopped without finishing; it may be asking you something", None]
 
@@ -553,7 +554,7 @@ def test_a_reply_is_answered_and_only_real_work_is_planned(monkeypatch, tmp_path
     from orchestrator.ui import Board
     said, started, prompts = [], [], []
     monkeypatch.setattr(cli, "say", said.append)
-    monkeypatch.setattr(cli, "_start", lambda goal, *a, label="": started.append((goal, label)))
+    monkeypatch.setattr(cli, "_start", lambda goal, *a, label="", from_phone=False: started.append((goal, label)))
     monkeypatch.setattr(cli, "follow_up_context", lambda w: "")
 
     class R:
@@ -680,3 +681,33 @@ def test_commands_start_with_dashes_so_words_stay_messages(monkeypatch, tmp_path
     assert opened == [["docs/my guide.md", "https://x.io"]]
     cli._command("--nope", a, tmp_path, board, R)
     assert "No command --nope" in str(said[-1])
+
+
+def test_phone_messages_go_where_they_belong(monkeypatch, tmp_path):
+    from orchestrator import phone
+    monkeypatch.setattr(phone, "D", tmp_path)
+    monkeypatch.setattr(phone, "ORCH", tmp_path / "orch")
+    monkeypatch.setattr(phone, "ROUTES", tmp_path / "routes")
+    typed = []
+    monkeypatch.setattr(phone.subprocess, "run", lambda argv, **k: typed.append(argv) or type("R", (), {"returncode": 0})())
+    # a reply to a Claude session's message: its Stop hook reads the reply file
+    (tmp_path / "abc.pid").write_text(str(os.getpid()))  # its hook is waiting
+    phone.deliver("session abc", "use the blue one")
+    assert (tmp_path / "abc.reply").read_text() == "text\nuse the blue one"
+    phone.deliver("session abc", "continue", button=True)
+    assert (tmp_path / "abc.reply").read_text().startswith("go\n")
+    (tmp_path / "abc.pid").unlink()  # no longer waiting: typed into its pane, or an error if none
+    phone.deliver("session abc b9", "go on")
+    assert ["rex", "send", "-b", "b9", "go on"] in typed
+    with pytest.raises(RuntimeError):
+        phone.deliver("session abc", "go on")
+    # a reply to an agent waiting in a pane: typed in, then Enter
+    phone.deliver("pane b1", "2")
+    assert ["rex", "send", "-b", "b1", "2"] in typed and ["rex", "send-key", "-b", "b1", "enter"] in typed
+    # a new message: the running orchestrator's front desk (this test process stands in for it)
+    inbox = phone.register(tmp_path / "proj")
+    assert phone.deliver("new", "make the logo bigger") == ""
+    assert phone.deliver("orch 999999", "and darker") == ""  # that one exited: the live one gets it
+    assert phone.take(inbox) == ["make the logo bigger", "and darker"] and phone.take(inbox) == []
+    phone.unregister()
+    assert (tmp_path / "orch" / "last").read_text() == str(tmp_path / "proj")

@@ -9,8 +9,6 @@ import sys
 import threading
 import re
 import time
-import urllib.parse
-import urllib.request
 from collections import deque
 from pathlib import Path
 
@@ -41,23 +39,14 @@ ICON = {"waiting": ("○", "grey50"), "done": ("✓", "green"), "failed": ("✗"
         "skipped": ("–", "grey50"), "cancelled": ("■", "yellow"), "dry_run": ("·", "cyan"),
         "issues": ("⚠", "yellow"), "needs you": ("?", "bold yellow")}
 ACTIVE = ("running", "reviewing", "needs you")
-TELEGRAM_ENV = Path.home() / ".claude" / "telegram.env"  # the /notify skill's bot
 PHONE_AFTER_S = 300  # message the end of a run only if it ran this long (you've probably walked away)
 
 
-def phone(text: str) -> None:
-    """Message your phone through the /notify Telegram bot, in the background. Silent if it isn't set up."""
-    def send():
-        try:
-            cfg = {}
-            for line in TELEGRAM_ENV.read_text().splitlines():
-                key, _, val = line.removeprefix("export ").partition("=")
-                cfg[key.strip()] = val.strip().strip("'\"")
-            data = urllib.parse.urlencode({"chat_id": cfg["TELEGRAM_CHAT_ID"], "text": text}).encode()
-            urllib.request.urlopen(f"https://api.telegram.org/bot{cfg['TELEGRAM_TOKEN']}/sendMessage", data, timeout=10)
-        except (OSError, KeyError, ValueError):
-            pass
-    threading.Thread(target=send, daemon=True).start()
+def phone(text: str, route: str = "") -> None:
+    """Message your phone through the /notify Telegram bot, in the background. Silent if it isn't set up.
+    With the phone listener on (`orchestrate phone`), a reply to it goes to `route` (see phone.py)."""
+    from .phone import send
+    threading.Thread(target=send, args=(text.replace("**", ""), route), daemon=True).start()
 
 
 def short_model(model: str) -> str:
@@ -237,7 +226,7 @@ class Dashboard:
         self.note(Text.assemble(("reviewing ", "grey50"), (tid, "bold"), " on ", who(route.cli, route.model)))
         self._report()
 
-    def waiting(self, tid: str, reason: str | None) -> None:
+    def waiting(self, tid: str, reason: str | None, block: str | None = None) -> None:
         row = self.rows[tid]
         if reason:
             title = next(t.title for t in self.plan.tasks if t.id == tid)
@@ -247,7 +236,13 @@ class Dashboard:
             if self.board:
                 say(Text.assemble(("? ", "bold yellow"), (f"{self.title}: ", "bold"), line))
             if self.notify:
-                phone(f"🙋 {self.plan.name}: \"{title}\" {reason}. Switch to its pane in Rex.")
+                from .panes import RexPanes
+                from .phone import running
+                screen = RexPanes.tail(block).strip() if block else ""
+                answer = ("Reply to this to answer it: your reply is typed into its pane, then Enter (for a menu, "
+                          "send the option's number)." if block and running() else "Switch to its pane in Rex.")
+                phone(f"🙋 {self.plan.name}: \"{title}\" {reason}.\n\n" + (f"{screen[-1500:]}\n\n" if screen else "")
+                      + answer, f"pane {block}" if block else "")
         elif row["status"] == "needs you":
             row.update(status="running", note="")
             self.note(Text.assemble((tid, "bold"), (" is working again", "grey50")))
@@ -405,7 +400,7 @@ class PlainLog:
     def note(self, text):
         print(f"{time.strftime('%H:%M:%S')} {text}", flush=True)
 
-    def waiting(self, tid, reason):
+    def waiting(self, tid, reason, block=None):
         print(f"{time.strftime('%H:%M:%S')} {tid} {reason or 'is working again'}", flush=True)
 
     def reviewing(self, tid, route):

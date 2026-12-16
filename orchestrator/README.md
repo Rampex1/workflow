@@ -50,6 +50,12 @@ Each tool gets its own tab, named after the plan ("YouTube Video (Codex)"), with
 
 **When an agent needs you** (a permission, a question, a login, or it stopped without finishing), its task shows `?` with what it asked, the orchestrator's tab turns to waiting in Rex's sidebar, and your phone gets a message through the [`/notify`](../claude/README.md#phone-notifications) Telegram bot (`--no-phone` to turn off). Runs of 5+ minutes also message when they end.
 
+**From your phone.** `orchestrate phone --install` (once) keeps a listener for that bot running on your Mac (a launchd agent; it starts at login). Then, in Telegram:
+- **Reply** to any message from the bot and your reply goes back where it came from: to an agent waiting in a pane (typed in, then Enter; for a menu, send the option's number), to the orchestrator (a run's end, an answer), or to a Claude Code session with `/notify on`.
+- **Send a new message**, or a **voice note** (transcribed on this Mac; the bot shows what it heard), and the orchestrator's front desk reads it as if you'd typed it: it answers you there, or starts the work and messages you when it's done, with anything it needs from you. If no orchestrator is running, it starts one in a new Rex session ("phone"), in the project you used last.
+
+The Mac has to be awake. Only your own chat counts, and what you send runs with the agents' access, as if typed at the Mac. Log: `~/.claude/notify-phone.d/bridge.log`. To turn it off: `launchctl bootout gui/$(id -u)/local.orchestrate-phone`.
+
 Other commands: `orchestrate plan "goal"` (plan only), `orchestrate quota`, `orchestrate models` (the scores, plus what it has learned), `orchestrate route coding high` (which model would get it). Run `orchestrate run --help` for options: `--review auto|all|off`, `--ask` (agents ask before shell commands), `--headless` (no panes, for scripts), `--workers`, `--timeout`, `--plan-file`, `--dry-run`.
 
 ## One-command runs

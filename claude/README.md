@@ -56,6 +56,12 @@ printf 'TELEGRAM_TOKEN=%s\nTELEGRAM_CHAT_ID=%s\n' '<TOKEN>' '<CHAT_ID>' > ~/.cla
 
 Then, in any session, type `/notify on`, `/notify on <name>` (titles that session's messages, e.g. `/notify on auth refactor`, so you can tell sessions apart; default is the project folder name) or `/notify off`. It applies to that session only; new sessions start off.
 
+With the orchestrator's phone listener running (`orchestrate phone --install`, see [orchestrator](../orchestrator/README.md)), replies work past the hour too (typed into the session's Rex pane), and a session waiting on a permission prompt messages you with the prompt: reply with the option's number. That needs the hook on `Notification` as well:
+
+```json
+"Notification": [{ "hooks": [{ "type": "command", "command": "\"$HOME/.claude/hooks/notify-phone.sh\"", "timeout": 30 }] }]
+```
+
 ## External
 
 Skills and plugins by others that I've installed: one folder each in [`skills/external/`](skills/external/), with source, install command and usage (archify, graphify, i-have-adhd, impeccable, ponytail).

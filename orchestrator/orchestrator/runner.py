@@ -154,7 +154,7 @@ class _Run:
             if self.panes and not self.dry_run:
                 res = self.panes.execute(node.id, r.cli, r.model, r.effort, full, node.read_only,
                                          self.run_dir / f"{node.id}.md", self.timeout_s,
-                                         on_wait=lambda reason: self.ui.waiting(node.id, reason),
+                                         on_wait=lambda reason, block=None: self.ui.waiting(node.id, reason, block),
                                          over_limit=lambda: self.over_limit(r.cli))
             else:
                 res = execute(node.id, r.cli, r.model, full, self.workdir, effort=r.effort,

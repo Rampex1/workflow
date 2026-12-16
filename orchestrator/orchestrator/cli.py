@@ -61,6 +61,9 @@ def main(argv: list[str] | None = None) -> int:
     if argv[:1] and argv[0] in ("pipeline", "film"):
         from .pipeline import main as pipeline_main
         return pipeline_main(argv, _router, _new_run_dir)
+    if argv[:1] == ["phone"]:  # the Telegram listener (launchd runs it); --install sets that up
+        from . import phone as listener
+        return listener.install() if "--install" in argv else listener.listen()
     if argv[:1] == ["board"] and len(argv) == 2:  # the live board pane the prompt opens above itself
         board_view(Path(argv[1]))
         return 0
@@ -187,7 +190,8 @@ other commands:
   orchestrate plan "goal"           show the plan without running it
   orchestrate quota | models        usage per tool | models and their scores
   orchestrate route SKILL LEVEL     which models a kind of task would go to
-  orchestrate pipeline FILE | film N   replayable recipes (see README)"""
+  orchestrate pipeline FILE | film N   replayable recipes (see README)
+  orchestrate phone --install       answer agents, talk (voice notes too) and start work from Telegram"""
 
 
 TRIAGE_PROMPT = """You are the front desk of an orchestrator that runs AI agents on this project. The user just
@@ -252,6 +256,11 @@ def prompt_loop(a, workdir: Path, first: str | None = None) -> int:
             board_file = None  # no pane: updates print above the prompt instead
     board = Board(router.quota, router.usable, board_file, notify=not a.no_phone)
     claims = Claims()
+    inbox = None
+    if not a.no_phone:  # messages from your phone (orchestrate phone) come to this prompt
+        from . import phone as listener
+        inbox = listener.register(workdir)
+        threading.Thread(target=_phone_inbox, args=(inbox, a, workdir, board, claims), daemon=True).start()
     typed = _offer_trust({c for c, ok in router.usable.items() if ok}, workdir)
     banner(last_run(workdir))
     if a.max:
@@ -313,6 +322,8 @@ def prompt_loop(a, workdir: Path, first: str | None = None) -> int:
                 board.said("You", line)
                 threading.Thread(target=_triage, args=(line, a, workdir, board, claims), daemon=True).start()
     finally:
+        if inbox:
+            listener.unregister()
         if board_pane:
             subprocess.run(["rex", "block", "close", board_pane], capture_output=True)
         if board_file:
@@ -361,8 +372,32 @@ def _command(line: str, a, workdir: Path, board: Board, router: TaskRouter) -> N
         say(f"[grey50]No command --{escape(cmd)}. --help lists them.[/]")
 
 
-def _start(goal: str, a, workdir: Path, board: Board, claims: Claims, label: str = "") -> None:
+PHONE_POLL_S = 2
+
+
+def _phone_inbox(inbox: Path, a, workdir: Path, board: Board, claims: Claims) -> None:
+    """What you send from your phone is handled like a typed line; the answer goes back to your phone."""
+    from .phone import take
+    while True:
+        time.sleep(PHONE_POLL_S)
+        try:
+            lines = take(inbox)
+        except OSError:
+            continue
+        for line in lines:
+            say(Text.assemble(("📱 ", "bold #d97757"), line))
+            board.said("You (from your phone)", line)
+            threading.Thread(target=_triage, args=(line, a, workdir, board, claims, True), daemon=True).start()
+
+
+def _to_phone(text: str) -> None:
+    """A message your phone can reply to: the reply comes back to this prompt."""
+    phone(text, f"orch {os.getpid()}")
+
+
+def _start(goal: str, a, workdir: Path, board: Board, claims: Claims, label: str = "", from_phone: bool = False) -> None:
     job = board.add(goal or (f"run the plan in {a.plan_file.name}" if a.plan_file else "continue the last run"), label)
+    job["phone"] = from_phone
     say(f"[grey50]{job['n']} · planning:[/] {escape(job['label'])}")
     threading.Thread(target=_job, args=(job, goal, a.plan_file, a, workdir, board, claims), daemon=True).start()
 
@@ -427,11 +462,13 @@ def _job(job: dict, goal: str, plan_file, a, workdir: Path, board: Board, claims
         say(Markdown(wrap))
         say(f"[{'yellow' if failed else 'green'}]{'⚠' if failed else '✓'} {n} · {msg}[/] [grey50]"
             f"{f'· {used} tokens ' if used else ''}· {run_dir} · rate it: --good / --bad {n}[/]")
-        if board.notify and time.monotonic() - dash.t0 >= PHONE_AFTER_S:
-            phone(("⚠ " if failed else "✅ ") + msg + (" · it needs you to check something" if for_you_any(job["results"]) else ""))
+        if board.notify and (job.get("phone") or time.monotonic() - dash.t0 >= PHONE_AFTER_S):
+            _to_phone(f"{'⚠' if failed else '✅'} {n} · {plan.name}: {msg}\n\n{wrap}")
     except Exception as exc:  # a broken run is reported, never takes the prompt down
         job["state"] = "failed"
         say(f"[red]{n} · {type(exc).__name__}: {exc}[/]")
+        if job.get("phone"):
+            _to_phone(f"⚠ {n} · {type(exc).__name__}: {exc}"[:1000])
     finally:
         for t in job["dash"].plan.tasks if job["dash"] else []:  # nobody may wait forever on a dead run
             board.results.setdefault(f"{n}/{t.id}", ExecutionResult(t.id, "none", "none", "skipped",
@@ -552,15 +589,18 @@ def _rate(line: str, board: Board, router: TaskRouter) -> None:
         + ", ".join(f"{r.task_id} ({r.model_id})" for r in rated) + ". Routing takes it into account.[/]")
 
 
-def _triage(line: str, a, workdir: Path, board: Board, claims: Claims) -> None:
+def _triage(line: str, a, workdir: Path, board: Board, claims: Claims, from_phone: bool = False) -> None:
     """Answer it, or turn it into a goal and plan that: a cheap read-only model decides, knowing the
-    conversation, what's running and the last run's reports."""
+    conversation, what's running and the last run's reports. from_phone: answers go to your phone too."""
+    back = _to_phone if from_phone else (lambda text: None)
     router = _router(refresh=False)
     route = next((r for r in router.route("research", "low") if router.quota.remaining(r.cli) > 0), None)
     if route is None:  # nothing cheap left to read it: questions wait, anything else is planned
         if "?" in line:
+            back("No model has quota to answer right now.")
             return say("[yellow]No model has quota to answer right now.[/]")
-        return _start(line, a, workdir, board, claims)
+        back(f"▶ On it: {line[:200]}")
+        return _start(line, a, workdir, board, claims, from_phone=from_phone)
     prompt = TRIAGE_PROMPT.format(chat="\n".join(board.chat) or "(nothing yet)", status=board.summary(),
                                   history=follow_up_context(workdir), line=line)
     with _heartbeat("›") as step:
@@ -576,14 +616,19 @@ def _triage(line: str, a, workdir: Path, board: Board, claims: Claims) -> None:
         label, targets = out.get("label", "").strip(), out.get("open") or []
     except (ValueError, KeyError, TypeError) as exc:
         say(f"[grey50]› couldn't read it ({escape(str(exc))[:120]}); planning it as typed[/]")
-        return _start(line, a, workdir, board, claims)
+        back(f"▶ On it: {line[:200]}")
+        return _start(line, a, workdir, board, claims, from_phone=from_phone)
     if reply:
         board.said("Orchestrator", reply)
         say(Markdown(reply))
     if action == "open":
-        return _open(targets, workdir)
+        _open(targets, workdir)
+        return back((reply + "\n\n" if reply else "") + f"Opened {', '.join(targets)} on your Mac.")
     if action == "plan":
-        _start(goal or line, a, workdir, board, claims, label=label if goal else "")
+        back((reply + "\n\n" if reply else "") + f"▶ On it: {label or goal or line}"[:1000])
+        return _start(goal or line, a, workdir, board, claims, label=label if goal else "", from_phone=from_phone)
+    if reply:
+        back(reply)
 
 
 def _open(targets: list[str], workdir: Path) -> None:
