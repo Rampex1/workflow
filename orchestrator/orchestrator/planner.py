@@ -34,14 +34,8 @@ the whole goal alone, so split work only where that helps.
   when they are truly independent, and use read-only tasks for research that can go in parallel.
 - Plan at most {max_tasks} tasks. If the goal needs more, plan only the first and most useful part now and
   describe the rest in "later" (one or two sentences); the user runs it next. Otherwise "later" is "".
-- Spec first. If the goal is software work that adds or changes behaviour and nothing in the project specifies it
-  yet (no SPEC.md or similar covering it), plan exactly one task now: write SPEC.md for the goal (requirements,
-  each design decision with the option chosen and the alternatives, edge cases, acceptance criteria) and
-  acceptance tests in the project's test framework that encode the criteria (failing for now). Its "For you"
-  lists the decisions the user should confirm. Skill "planning" if available, else "coding"; complexity
-  "critical"; writes SPEC.md and the test files. Put the implementation in "later", built on SPEC.md and its
-  tests. Skip this for small fixes, non-software goals, or when a spec already covers the goal.
-- When a spec exists, every task's prompt names it and its tests as the definition of done.
+- If the project has a design doc or spec for the goal (research/design/*.md from /design, SPEC.md), every task's
+  prompt names it, and the milestone's "done means" tests, as the definition of done.
 - Give each task observable acceptance criteria, relevant tests and an explicit failure case. Require the
   agent to report commands run, actual results and any checks it could not perform.
 - For related changes, make integration verification depend on every producer. Include tests and shared

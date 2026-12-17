@@ -17,7 +17,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .models import COMPLEXITIES, ExecutionResult
-from .panes import TAB_NAMES, in_rex
+from .panes import TAB_NAMES, _rex, in_rex, interactive_command
 from .planner import build_plan
 from .quota import QuotaStore
 from .resume import follow_up_context, resume_context
@@ -176,6 +176,9 @@ PROMPT_COMMANDS = [
     ("--open FILE|URL", "open it (code files open in nvim in Rex)"),
     ("--max / --normal", "switch mode for runs you start from now on"),
     ("--voice, -v", "speak instead of typing; the answer is read aloud too"),
+    ("/design WHAT, /feature WHAT…", "run one of your skills on it, in its own tab (only when you type it)"),
+    ("/film [N]", "build the ready channel video (or video N) in its own tab: orchestrate film"),
+    ("/max, /normal", "same as --max / --normal"),
     ("--exit", "leave (Ctrl-D works too)"),
 ]
 PROMPT_HELP = "\n".join(f"{c:<34}{d}" for c, d in PROMPT_COMMANDS) + "\nEnter (empty line)                continue the last run"
@@ -318,6 +321,11 @@ def prompt_loop(a, workdir: Path, first: str | None = None) -> int:
             leaving = False
             if line.startswith("--"):
                 _command(line, a, workdir, board, router)
+            elif SKILL_CALL.match(line) and SKILL_CALL.match(line).group(1) in ("max", "normal"):
+                _command("--" + line[1:], a, workdir, board, router)  # /max = --max
+            elif SKILL_CALL.match(line):
+                board.said("You", line)
+                _skill(line, workdir, board)
             elif line.lower() in OLD_COMMANDS:  # a bare command word: commands start with -- now
                 say(f"[grey50]Commands start with -- (so words like this stay messages): did you mean "
                     f"[bold]--{line.lower()}[/]? --help lists them all.[/]")
@@ -394,6 +402,13 @@ def _phone_inbox(inbox: Path, a, workdir: Path, board: Board, claims: Claims) ->
             say(Text.assemble(("📱 ", "bold #d97757"), line))
             if line.startswith("--"):  # a command, typed or from a button
                 _phone_command(line, a, workdir, board, claims)
+                continue
+            if SKILL_CALL.match(line) and SKILL_CALL.match(line).group(1) in ("max", "normal"):
+                _phone_command("--" + line[1:], a, workdir, board, claims)
+                continue
+            if SKILL_CALL.match(line):
+                board.said("You (from your phone)", line)
+                _to_phone(_skill(line, workdir, board))
                 continue
             board.said("You (from your phone)", line)
             threading.Thread(target=_triage, args=(line, a, workdir, board, claims, True), daemon=True).start()
@@ -670,6 +685,48 @@ def _triage(line: str, a, workdir: Path, board: Board, claims: Claims, from_phon
         return _start(goal or line, a, workdir, board, claims, label=label if goal else "", from_phone=from_phone)
     if reply:
         back(reply)
+
+
+SKILLS = ROOT.parent / "claude" / "skills"  # your own skills (/design, /feature, …), as in this repo
+SKILL_CALL = re.compile(r"^/([a-z][a-z0-9-]*)(?:\s|$)")  # "/design a load balancer"; "/tmp/x.png" isn't one
+
+
+def _skill(line: str, workdir: Path, board: Board) -> str:
+    """`/name what`, only ever when you type it: `/film [N]` builds a channel video (`orchestrate film`); any
+    other name runs your skill on `what` with Claude Code (the best Claude model, auto mode). Each gets its own
+    Rex tab in this project. Returns what happened, in a line."""
+    name = SKILL_CALL.match(line).group(1)
+    if name == "film":
+        args = line.split()[1:]
+        if len(args) > 1 or (args and not args[0].isdigit()):
+            msg = "/film builds the ready video; /film 7 builds video 7."
+            say(f"[yellow]● {msg}[/]")
+            return msg
+        return _tab("/film", [sys.argv[0], "film", *args], workdir, board, f"orchestrate film {' '.join(args)}".strip())
+    if not (SKILLS / name / "SKILL.md").is_file():
+        have = ", ".join(f"/{p.parent.name}" for p in sorted(SKILLS.glob("*/SKILL.md")))
+        msg = f"No skill /{name}. Yours: {have or 'none found in ' + str(SKILLS)}."
+        say(f"[yellow]● {escape(msg)}[/]")
+        return msg
+    route = next((r for r in _router(refresh=False).route("planning", "critical") if r.cli == "claude"), None)
+    model, effort = (route.model, route.effort) if route else ("opus", "")
+    return _tab(f"/{name}", interactive_command("claude", model, effort, line, workdir), workdir, board,
+                f'claude "{line}"', f" ({model})")
+
+
+def _tab(title: str, argv: list[str], workdir: Path, board: Board, by_hand: str, extra: str = "") -> str:
+    """Run argv in a new Rex tab called `title` in the project; outside Rex, say what to run."""
+    if in_rex():
+        try:
+            _rex("window", "new", title, "--focus=false", "-c", str(workdir), "--", *argv)
+            msg = f"{title} is running in its own tab{extra}."
+        except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
+            msg = f"Couldn't open a tab for {title} ({exc}). Run it yourself: {by_hand}"
+    else:
+        msg = f"Run it in a terminal here: {by_hand}"
+    board.note(msg)
+    say(f"[grey50]  ⋯ {escape(msg)}[/]")
+    return msg
 
 
 def _open(targets: list[str], workdir: Path) -> None:

@@ -864,3 +864,34 @@ def test_planner_test_command_must_run_without_a_shell():
     assert plan_check('{"check": "uv run pytest -q"}') == "uv run pytest -q"
     assert plan_check('{"check": "cd app && npm test"}') == ""
     assert plan_check('{"tasks": []}') == ""
+
+
+def test_slash_runs_your_skill_or_the_film_only_when_typed(monkeypatch, tmp_path):
+    import orchestrator.cli as cli
+    from orchestrator.models import Route
+    from orchestrator.ui import Board
+    (tmp_path / "skills" / "design").mkdir(parents=True)
+    (tmp_path / "skills" / "design" / "SKILL.md").write_text("---\nname: design\n---\n")
+    monkeypatch.setattr(cli, "SKILLS", tmp_path / "skills")
+    monkeypatch.setattr(cli, "say", lambda *a: None)
+    monkeypatch.setattr(cli, "in_rex", lambda: True)
+    opened = []
+    monkeypatch.setattr(cli, "_rex", lambda *args: opened.append(args))
+    monkeypatch.setattr(cli.sys, "argv", ["/bin/orchestrate"])
+
+    class R:
+        quota = QuotaStore(tmp_path / "q.json")
+        def route(self, skill, complexity):
+            return [Route("codex", "astra", "astra", "xhigh", 9), Route("claude", "fable", "fable", "xhigh", 8)]
+    monkeypatch.setattr(cli, "_router", lambda **k: R())
+    board = Board(R.quota, {})
+    assert "running in its own tab" in cli._skill("/design a load balancer", tmp_path, board)
+    title, argv = opened[-1][2], opened[-1][opened[-1].index("--") + 1:]
+    assert title == "/design" and argv[0] == "claude" and "fable" in argv and argv[-1] == "/design a load balancer"
+    assert "No skill /deploy" in cli._skill("/deploy now", tmp_path, board) and len(opened) == 1
+    cli._skill("/film 7", tmp_path, board)
+    assert opened[-1][2] == "/film" and opened[-1][-3:] == ("/bin/orchestrate", "film", "7")
+    assert "/film 7 builds video 7" in cli._skill("/film next one", tmp_path, board) and len(opened) == 2
+    assert not cli.SKILL_CALL.match("/tmp/shot.png what is this") and not cli.SKILL_CALL.match("/Users/me/a.png")
+    from orchestrator.planner import PLAN_PROMPT
+    assert "Spec first" not in PLAN_PROMPT  # design is /design's job, run only when you type it
