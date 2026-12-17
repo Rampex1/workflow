@@ -288,3 +288,14 @@ def test_quota_pause_only_for_known_reset(setup, tmp_path, capsys):
     assert f"ORCHESTRATE_RESUME_AT={reset + 60}" in capsys.readouterr().out
     router.quota.data["codex"] = {"remaining_pct": 0}
     assert setup[0]() == 1 and not setup[1]
+
+
+def test_film_that_stops_before_screening_reports_it(tmp_path, setup, monkeypatch, capsys):
+    f = build_film(tmp_path)
+    monkeypatch.setattr(film.Film, "prepare", lambda self, task: None)
+    calls, _ = fake_film(f, tmp_path, monkeypatch)
+    produce = runner.execute
+    monkeypatch.setattr(runner, "execute", lambda key, *a, **k: ExecutionResult(key, a[0], a[1], "failed", error="broke")
+                        if key == "section-0" else produce(key, *a, **k))
+    assert cli.main(["film", "8", "--workdir", str(tmp_path)]) == 1  # the held screening never ran: no KeyError
+    assert "Incomplete" in capsys.readouterr().out and "audit" not in calls

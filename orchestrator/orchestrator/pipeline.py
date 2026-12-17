@@ -172,7 +172,7 @@ def launch(a, root, data, router, new_dir, film=None):
                 del saved[key]
             atomic_json(cache, saved)
         if any(r.status != "success" for r in results.values()):
-            failed = [t for t in plan.tasks if results[t.id].status == "failed"]
+            failed = [t for t in plan.tasks if getattr(results.get(t.id), "status", "") == "failed"]  # held tasks never ran
             if pause_for_quota(router, failed):
                 return 75
             print("Incomplete. Resolve the reported issue and repeat the same command to resume.")
