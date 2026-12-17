@@ -123,11 +123,11 @@ def show_plan(plan: TaskPlan) -> None:
                         subtitle_align="right", padding=(0, 1)))
 
 
-def banner(text: str) -> None:
-    print(flowed(Text.from_markup(
-        f"[bold #d97757]orchestrate[/]  {text}\n[grey50]Type a goal, a question or a reply in plain words; goals run in "
-        "the background, side by side. Commands start with [bold]--[/] ([bold]--help[/] lists them: --status, --stop, "
-        "--open, --max, -v to talk…). Enter continues the last run.[/]")))
+def banner(project: str, last: str, next_: str, enter: str) -> None:
+    print(flowed(Text.assemble(("orchestrate", "bold #d97757"), (f" · {project}\n", "grey62"), (last + "\n", "grey62"),
+                               (next_ + "\n" if next_ else "", "grey62"),
+                               ("Enter", "bold"), (f" {enter} · or type a goal or question · ", "grey50"),
+                               ("-v", "bold"), (" talk · ", "grey50"), ("--help", "bold"), (" commands", "grey50"))))
 
 
 def _when(epoch: float) -> str:

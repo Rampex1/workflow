@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import sys
+import textwrap
 import threading
 import time
 from contextlib import contextmanager
@@ -28,7 +29,7 @@ from rich.panel import Panel
 from rich.text import Text
 
 from .adapters import execute
-from .ui import (for_you, hide_paths, name_images, summary_line, PHONE_AFTER_S, PROMPT, Board, Dashboard, PlainLog, banner, board_view, console, last_line, phone,
+from .ui import (for_you, hide_paths, name_images, summary_line, PHONE_AFTER_S, PROMPT, Board, Dashboard, PlainLog, _clock, banner, board_view, console, last_line, phone,
                  prompt_active, rex_status, say, show_plan)
 from .router import Outcomes, TaskRouter, load_models
 from .runner import Claims, run_plan
@@ -265,7 +266,7 @@ def prompt_loop(a, workdir: Path, first: str | None = None) -> int:
         inbox = listener.register(workdir)
         threading.Thread(target=_phone_inbox, args=(inbox, a, workdir, board, claims), daemon=True).start()
     typed = _offer_trust({c for c, ok in router.usable.items() if ok}, workdir)
-    banner(last_run(workdir))
+    banner(workdir.name, *last_run(workdir))
     if a.max:
         console.print("[bold yellow]Max mode:[/][yellow] best models, top effort, every task reviewed, no stop limits. "
                       "--normal switches back.[/]")
@@ -427,7 +428,7 @@ def _allow_buttons(quota) -> list[tuple[str, str]]:
 def _start(goal: str, a, workdir: Path, board: Board, claims: Claims, label: str = "", from_phone: bool = False) -> None:
     job = board.add(goal or (f"run the plan in {a.plan_file.name}" if a.plan_file else "continue the last run"), label)
     job["phone"] = from_phone
-    say(f"[grey50]{job['n']} · planning:[/] {escape(job['label'])}")
+    say(Text.assemble((f"▶ {job['n']} · ", "bold"), (job["label"], "bold"), ("  planning…", "grey50")))
     threading.Thread(target=_job, args=(job, goal, a.plan_file, a, workdir, board, claims), daemon=True).start()
 
 
@@ -449,7 +450,7 @@ def _job(job: dict, goal: str, plan_file, a, workdir: Path, board: Board, claims
                         "tasks' results (e.g. a file it is still writing), list it in depends_on exactly as shown, "
                         "like \"1/rules\", and it will wait for it.\n" + board.summary())
         _use_mode(router, a)
-        with _heartbeat(f"{n} ·") as step:
+        with _heartbeat(f"{n} · ") as step:
             plan = build_plan(goal, router, workdir, plan_file, a.planner, context, progress=step, max_mode=a.max)
         for t in plan.tasks:
             bad = [d for d in t.depends_on if "/" in d and not _known(d, board)]
@@ -463,7 +464,7 @@ def _job(job: dict, goal: str, plan_file, a, workdir: Path, board: Board, claims
             job["state"] = "stopped"
             return say(f"[grey50]{n} · stopped before it started.[/]")
         blocked, _ = unrunnable(plan, router.quota)
-        say(Text.assemble((f"{n} · {plan.name}: ", "bold"), (f"{len(plan.tasks)} task(s) → ", "grey62"),
+        say(Text.assemble((f"▶ {n} · {plan.name}: ", "bold"), (f"{len(plan.tasks)} task(s) → ", "grey62"),
                           ", ".join(f"{t.title} ({t.routes[0].model_id if t.routes else 'no model'})" for t in plan.tasks)))
         board.said("Orchestrator", f"run {n} started: {plan.name}: " + "; ".join(t.title for t in plan.tasks)
                    + (f" (left for later: {plan.later})" if plan.later else ""))
@@ -487,11 +488,12 @@ def _job(job: dict, goal: str, plan_file, a, workdir: Path, board: Board, claims
             wrap += f"\n\n{hint.strip()}"
         board.said("Orchestrator", f"run {n} ended: {msg}\n{wrap}")
         needs = for_you_any(job["results"])
-        say(Text.assemble((f"{n} · {plan.name}", "bold yellow" if needs else "bold"),
-                          (" · needs you" if needs else "", "yellow")))
+        where = run_dir.relative_to(workdir) if run_dir.is_relative_to(workdir) else run_dir
+        say(Text.assemble((f"{'⚠' if failed else '✓'} {n} · {msg}", "bold yellow" if failed else "bold green"),
+                          (" · needs you" if needs else "", "bold yellow"),
+                          (f" · {_clock(dash.elapsed())}" + (f" · {used} tokens" if used else ""), "grey50")))
         say(Markdown(wrap))
-        say(f"[{'yellow' if failed else 'green'}]{'⚠' if failed else '✓'} {n} · {msg}[/] [grey50]"
-            f"{f'· {used} tokens ' if used else ''}· {run_dir} · rate it: --good / --bad {n}[/]")
+        say(f"[grey50]  rate it: --good / --bad {n} · reports: {escape(str(where))}[/]")
         buttons = _allow_buttons(router.quota) if failed else []
         if board.notify and (job.get("phone") or buttons or time.monotonic() - dash.t0 >= PHONE_AFTER_S):
             shown = wrap.replace(hint.strip(), "Tap the button to let it go past its stop limit.") if buttons and hint else wrap
@@ -636,12 +638,12 @@ def _triage(line: str, a, workdir: Path, board: Board, claims: Claims, from_phon
     if route is None:  # nothing cheap left to read it: questions wait, anything else is planned
         if "?" in line:
             back("No model has quota to answer right now.")
-            return say("[yellow]No model has quota to answer right now.[/]")
+            return say("[yellow]● No model has quota to answer right now.[/]")
         back(f"▶ On it: {line[:200]}")
         return _start(line, a, workdir, board, claims, from_phone=from_phone)
     prompt = TRIAGE_PROMPT.format(chat="\n".join(board.chat) or "(nothing yet)", status=board.summary(),
                                   history=follow_up_context(workdir), line=line)
-    with _heartbeat("›") as step:
+    with _heartbeat("") as step:
         step(f"reading it with {route.model_id}")
         res = execute("triage", route.cli, route.model, prompt, workdir, effort=route.effort, read_only=True,
                       schema=TRIAGE_SCHEMA, timeout_s=300)
@@ -653,12 +655,12 @@ def _triage(line: str, a, workdir: Path, board: Board, claims: Claims, from_phon
         action, reply, goal = out["action"], out.get("reply", "").strip(), out.get("goal", "").strip()
         label, targets = out.get("label", "").strip(), out.get("open") or []
     except (ValueError, KeyError, TypeError) as exc:
-        say(f"[grey50]› couldn't read it ({escape(str(exc))[:120]}); planning it as typed[/]")
+        say(f"[grey50]  ⋯ couldn't read it ({escape(str(exc))[:120]}); planning it as typed[/]")
         back(f"▶ On it: {line[:200]}")
         return _start(line, a, workdir, board, claims, from_phone=from_phone)
     if reply:
         board.said("Orchestrator", reply)
-        say(Markdown(reply))
+        say(Markdown(f"● {reply}"))
     if action == "open":
         _open(targets, workdir)
         return back((reply + "\n\n" if reply else "") + f"Opened {', '.join(targets)} on your Mac.")
@@ -674,14 +676,14 @@ def _open(targets: list[str], workdir: Path) -> None:
     for t in targets:
         if re.match(r"https?://", t):
             subprocess.run(["open", t])
-            say(f"[grey50]› opened {escape(t)}[/]")
+            say(f"[grey50]  ⋯ opened {escape(t)}[/]")
             continue
         path = (workdir / os.path.expanduser(t)).resolve()
         if not path.exists():
-            say(f"[yellow]› couldn't find {escape(t)}[/]")
+            say(f"[yellow]  ⋯ couldn't find {escape(t)}[/]")
             continue
         subprocess.run(["open", str(path)])
-        say(f"[grey50]› opened {escape(str(path.relative_to(workdir)) if path.is_relative_to(workdir) else str(path))}[/]")
+        say(f"[grey50]  ⋯ opened {escape(str(path.relative_to(workdir)) if path.is_relative_to(workdir) else str(path))}[/]")
 
 
 def _retype(raw: str, shown: str) -> None:
@@ -701,12 +703,12 @@ def _heartbeat(label: str, every: float = HEARTBEAT_S):
 
     def step(msg: str) -> None:
         now[0] = msg
-        say(f"[grey50]{label} {escape(msg)}[/]")
+        say(f"[grey50]  ⋯ {label}{escape(msg)}[/]")
 
     def tick() -> None:
         while not done.wait(every):
             secs = int(time.monotonic() - t0)
-            say(f"[grey50]{label} still {escape(now[0])} · {secs // 60}m{secs % 60:02d}s[/]")
+            say(f"[grey50]  ⋯ {label}still {escape(now[0])} · {secs // 60}m{secs % 60:02d}s[/]")
 
     threading.Thread(target=tick, daemon=True).start()
     try:
@@ -773,7 +775,7 @@ def _batch(goal, a, router, workdir, previous, continuation):
         context = follow_up_context(workdir)
     else:
         goal, context = resume_context(workdir)
-        console.print(f"[grey50]Continuing:[/] {goal}")
+        console.print(f"[grey50]Continuing:[/] {escape(textwrap.shorten(goal, 100, placeholder='…'))}")
     try:
         rex_status("working", "planning")
         with console.status(f"[grey62]Planning with the best-value model for {a.planner}-difficulty planning…[/]", spinner="dots"):

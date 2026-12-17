@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import textwrap
 from pathlib import Path
 
 REPORT_CHARS = 600  # per task; the planner can open the full report file if it needs more
@@ -89,13 +90,19 @@ Full reports are in {run}/<task id>.md.
 {_git_summary(workdir)}"""
 
 
-def banner(workdir: Path) -> str:
+def banner(workdir: Path) -> tuple[str, str, str]:
+    """(last run in one short line, what's next or '', what Enter does): never the whole goal, which can
+    be pages long."""
     run = last_run(workdir)
     if run is None:
-        return f"No earlier runs in {workdir.name}. Press Enter to have the planner find the next work in the repo."
+        return "No runs here yet.", "", "finds the next work in the repo"
     plan = json.loads((run / "plan.json").read_text())
     status = task_status(run)
     done = sum(s == "done" for s, _ in status.values())
-    left = (" Press Enter to finish the rest." if done < len(status)
-            else f" Left for later: {plan['later']} Press Enter to do it." if plan.get("later") else "")
-    return f"Last run: {plan.get('name', run.name)} ({done}/{len(status)} tasks done): {plan['goal']}{left}"
+    name = textwrap.shorten(plan.get("name") or plan["goal"], 60, placeholder="…")
+    last = f"Last run: {name} · {done}/{len(status)} tasks done"
+    if done < len(status):
+        return last, "", "finishes it"
+    if plan.get("later"):
+        return last, f"Next: {textwrap.shorten(plan['later'], 72, placeholder='…')}", "does that"
+    return last, "", "finds the next work in the repo"

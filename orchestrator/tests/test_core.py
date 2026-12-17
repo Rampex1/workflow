@@ -785,3 +785,16 @@ def test_compare_resumes_the_single_session_until_the_check_passes(monkeypatch, 
     result = json.loads(next((repo / ".orchestrate").glob("compare-*/result.json")).read_text())
     assert result["single"]["check"] is True and "1 file changed" in result["single"]["changes"]
     assert result["orchestrator"]["check"] is False
+
+
+def test_startup_shows_the_last_run_in_a_line_not_its_whole_goal(tmp_path):
+    from orchestrator.resume import banner
+    assert banner(tmp_path) == ("No runs here yet.", "", "finds the next work in the repo")
+    run = tmp_path / ".orchestrate" / "20261216-120000"
+    run.mkdir(parents=True)
+    (run / "plan.json").write_text(json.dumps({"name": "Draft follow-up", "goal": "word " * 400, "later": "more " * 100,
+                                               "tasks": [{"id": "a", "title": "A"}]}))
+    (run / "a.md").write_text("done")
+    last, next_, enter = banner(tmp_path)
+    assert last == "Last run: Draft follow-up · 1/1 tasks done" and next_.startswith("Next: more") and enter == "does that"
+    assert len(next_) < 80

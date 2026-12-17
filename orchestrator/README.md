@@ -21,7 +21,7 @@ orchestrate "make a YouTube video about black holes: script, thumbnail, descript
 orchestrate --max                   # quality first, usage no object (below)
 ```
 
-You get a prompt, `›`, with a live board in a pane above it. The prompt never waits on the work: each goal is planned and run in the background, so you can keep typing while agents work.
+You get a prompt, `›`, with a live board in a pane above it. Below it, each line says what it is: `›` is you, `●` is the orchestrator answering, a grey `⋯` is what it's doing right now, and `▶ 2 ·` / `✓ 2 ·` mark run 2 starting and ending. On start it shows the last run in one line and what Enter does. The prompt never waits on the work: each goal is planned and run in the background, so you can keep typing while agents work.
 
 Anything you type is a message: a goal, a question or a reply. Commands start with `--`, so words like "max" or "stop" in a message are never taken as commands.
 
