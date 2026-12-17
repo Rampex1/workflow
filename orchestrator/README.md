@@ -30,7 +30,7 @@ Anything you type is a message: a goal, a question or a reply. Commands start wi
 | anything in plain words | a cheap model reads it in context (what's running, the last run's reports, your last few exchanges) and answers ("how's the script going?", "yes, looks good"), opens what you asked to see ("open the guide"), or turns it into a goal and plans it, side by side with what's running ("yes, add that" becomes the full request) |
 | Enter | continues the last run (or finds the next work) |
 | `--help` | lists these commands |
-| `/design WHAT`, `/feature WHAT`, … | runs that skill of yours (from `../claude/skills/`) on WHAT with Claude Code, best Claude model, in its own Rex tab in this project. Skills and the film run only when you type them, never because a message sounds like one |
+| `/design WHAT`, `/feature WHAT`, … | runs that skill of yours (from `../claude/skills/`) on WHAT with Claude Code, best Claude model, in its own Rex tab in this project. Skills and the film run only when you type them, never because a message sounds like one. `/notify` isn't one here: the orchestrator messages your phone itself, in its project's topic |
 | `/film` or `/film 7` | builds the ready channel video (or video 7) in its own tab, same as `orchestrate film` |
 | `/effort`, `/effort max`, `/effort normal` | like Claude Code's `/effort`: shows the mode, or switches it for the runs you start from then on (same as `--max` / `--normal`) |
 | `--voice` or `-v` | push-to-talk: speak, press Enter, and what you said goes in as if typed; the answer is read aloud too |

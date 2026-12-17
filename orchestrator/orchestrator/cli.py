@@ -688,6 +688,8 @@ def _triage(line: str, a, workdir: Path, board: Board, claims: Claims, from_phon
 
 
 SKILLS = ROOT.parent / "claude" / "skills"  # your own skills (/design, /feature, …), as in this repo
+NOT_HERE = {"notify": "The orchestrator messages your phone itself, in its project's Telegram topic. /notify is for "
+                       "a plain Claude Code session."}  # skills of yours that make no sense at the orchestrator
 SKILL_CALL = re.compile(r"^/([a-z][a-z0-9-]*)(?:\s|$)")  # "/design a load balancer"; "/tmp/x.png" isn't one
 
 
@@ -703,8 +705,11 @@ def _skill(line: str, workdir: Path, board: Board) -> str:
             say(f"[yellow]● {msg}[/]")
             return msg
         return _tab("/film", [sys.argv[0], "film", *args], workdir, board, f"orchestrate film {' '.join(args)}".strip())
+    if name in NOT_HERE:
+        say(f"[yellow]● {escape(NOT_HERE[name])}[/]")
+        return NOT_HERE[name]
     if not (SKILLS / name / "SKILL.md").is_file():
-        have = ", ".join(f"/{p.parent.name}" for p in sorted(SKILLS.glob("*/SKILL.md")))
+        have = ", ".join(f"/{p.parent.name}" for p in sorted(SKILLS.glob("*/SKILL.md")) if p.parent.name not in NOT_HERE)
         msg = f"No skill /{name}. Yours: {have or 'none found in ' + str(SKILLS)}."
         say(f"[yellow]● {escape(msg)}[/]")
         return msg

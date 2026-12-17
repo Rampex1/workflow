@@ -889,6 +889,10 @@ def test_slash_runs_your_skill_or_the_film_only_when_typed(monkeypatch, tmp_path
     title, argv = opened[-1][2], opened[-1][opened[-1].index("--") + 1:]
     assert title == "/design" and argv[0] == "claude" and "fable" in argv and argv[-1] == "/design a load balancer"
     assert "No skill /deploy" in cli._skill("/deploy now", tmp_path, board) and len(opened) == 1
+    (tmp_path / "skills" / "notify").mkdir()
+    (tmp_path / "skills" / "notify" / "SKILL.md").write_text("---\nname: notify\n---\n")
+    assert "messages your phone itself" in cli._skill("/notify on", tmp_path, board) and len(opened) == 1
+    assert "/notify" not in cli._skill("/deploy now", tmp_path, board)  # not offered here
     cli._skill("/film 7", tmp_path, board)
     assert opened[-1][2] == "/film" and opened[-1][-3:] == ("/bin/orchestrate", "film", "7")
     assert "/film 7 builds video 7" in cli._skill("/film next one", tmp_path, board) and len(opened) == 2
