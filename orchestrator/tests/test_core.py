@@ -744,3 +744,38 @@ def test_allow_button_on_the_phone_allows_and_continues(monkeypatch, tmp_path):
     monkeypatch.setattr(cli, "_to_phone", lambda text, buttons=(): sent.append(text))
     cli._phone_command("--allow codex", argparse.Namespace(max=False), tmp_path, Board(q, {}), None)
     assert "codex" in q.allowed and started == [("", {"from_phone": True})] and "Continuing" in sent[0]
+
+
+def test_failing_check_goes_back_to_agents_until_it_passes(monkeypatch, tmp_path):
+    import argparse
+    from orchestrator import cli
+    goals = []
+    def fake_run_goal(goal, a, router, workdir):
+        goals.append(goal)
+        (workdir / "fixed").write_text("")
+        return 0
+    monkeypatch.setattr(cli, "run_goal", fake_run_goal)
+    a = argparse.Namespace(check="test -f fixed", timeout=1, plan_file=None, batches=1)
+    assert cli.check_and_fix(a, None, tmp_path) == 0
+    assert len(goals) == 1 and "`test -f fixed`" in goals[0] and "don't delete, skip or weaken" in goals[0]
+    goals.clear()
+    a.check = "false"
+    assert cli.check_and_fix(a, None, tmp_path) == 1 and len(goals) == cli.CHECK_FIXES
+
+
+def test_compare_resumes_the_single_session_until_the_check_passes(monkeypatch, tmp_path):
+    import subprocess
+    from orchestrator import compare
+    repo, bin_ = tmp_path / "repo", tmp_path / "bin"
+    repo.mkdir(), bin_.mkdir()
+    for cmd in (["init", "-q"], ["commit", "-q", "--allow-empty", "-m", "start"]):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *cmd], cwd=repo, check=True)
+    fake = bin_ / "claude"  # makes the fix only when resumed, so the check has to send it back once
+    fake.write_text('#!/bin/sh\ncase "$*" in *--resume*) touch ok;; esac\necho \'{"session_id": "s1"}\'\n')
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_}:{os.environ['PATH']}")
+    monkeypatch.setattr(compare, "orchestrated", lambda goal, cmd, wt, t: {"check": False, "tokens": {}})
+    assert compare.main(["goal", "--check", "test -f ok", "--workdir", str(repo)]) == 0
+    result = json.loads(next((repo / ".orchestrate").glob("compare-*/result.json")).read_text())
+    assert result["single"]["check"] is True and "1 file changed" in result["single"]["changes"]
+    assert result["orchestrator"]["check"] is False

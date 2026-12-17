@@ -68,7 +68,15 @@ For a software goal, launch once from the project root. Replace the test command
 orchestrate run "Fix the CSV import bug and add a regression test" -y --headless --review all --batches 3 --check "python -m pytest -q"
 ```
 
-`--once` exits after one run even in a terminal. `--batches N` implies it and continues while the planner records remaining work. Each batch waits for review. Repeated plans, a handoff requiring your input, or reaching the limit with work remaining stop with exit code 2. A task or final check failure returns 1. Use `--check` for a local command, passed as arguments without shell expansion. A final check runs once after the goal completes. The default interactive prompt is unchanged.
+`--once` exits after one run even in a terminal. `--batches N` implies it and continues while the planner records remaining work. Each batch waits for review. Repeated plans, a handoff requiring your input, or reaching the limit with work remaining stop with exit code 2. A task failure returns 1. Use `--check` for a local command, passed as arguments without shell expansion. It runs after the goal completes; while it fails, its output goes back to the agents as a new goal ("make this pass; fix the code, not the check"), for up to 2 fix rounds, and it returns 1 if it still fails. The default interactive prompt is unchanged.
+
+### Is it worth it? Compare with one session
+
+```sh
+orchestrate compare "Fix the CSV import bug and add a regression test" --check "python -m pytest -q"
+```
+
+Does the same goal twice from the current commit, each in its own git worktree under `.orchestrate/compare-<time>/`: once with the orchestrator (headless) and once with a single `claude -p` session (`--model`, default opus). Both get the same check-and-fix rounds. It prints a table of check pass/fail, minutes, tokens and lines changed, and saves `result.json`. The worktrees stay so you can read both results and judge; how much you'd still fix by hand is the number that matters. Each comparison spends real usage on both sides, so try it on two or three real goals, not dozens.
 
 ### Repeatable software pipelines
 
