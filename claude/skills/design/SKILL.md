@@ -21,7 +21,8 @@ A subagent knows only its brief, so give each one a self-contained brief: the go
 research/
   findings/<topic>.md   # one per research question
   decisions.md          # every key decision
-  design/<slug>.md      # the design doc
+  design/<slug>.md      # the design doc's source
+  design/<slug>.pdf      # the design doc you hand over
 ```
 
 Subagents can't write there, so you save each finding after checking it. Each findings file starts with frontmatter listing its `sources:` (`path:line` or URL) and `date:`, then the answer, the evidence and the unknowns. Never overwrite an existing findings file; append a dated update instead.
@@ -99,9 +100,13 @@ Cite every claim about the codebase (`path:line`) and every outside fact (URL). 
 - **Pre-mortem:** give a fresh agent the doc and requirements and tell it: "It's three months later and this project failed. Write the most likely reasons, most likely first." Treat each plausible reason as a risk: fix the design or add it to Risks with a mitigation.
 - **Adversarial review:** give the doc and the requirements (not your reasoning) to reviewers with different lenses: `reviewer` for feasibility and correctness; a general-purpose agent for requirements coverage and clarity to a new reader; and one briefed with `research/findings/team-conventions.md` as the senior engineer on this team who will approve it, checking the design against the team's conventions and the pushback they usually give. Tell the `reviewer` its input is a design doc, not a diff: it checks that every `path:line` claim says what the doc says it does. Ask for findings by severity. Don't pre-judge: never tell a reviewer what not to flag. Fix the real ones; log each rejected finding in `research/decisions.md` with why. If blockers remain after two rounds, report them instead of looping.
 
-## 7. Report
+## 7. Make the PDF
 
-- The doc's path, and a five-line summary.
+The design doc is handed over as a PDF; the Markdown stays its source, for edits, reviewers and `/feature`. After the last fix, and again whenever you change the Markdown later, run `uv run -q --with markdown python ~/.claude/skills/design/md2pdf.py research/design/<slug>.md`: it writes `<slug>.pdf` beside it, with the diagrams' PNGs embedded. Open the PDF and look at it (Read with `pages`): every table, code span and diagram must show, nothing cut off. If the script fails (no Chrome), say so in the report and hand over the Markdown.
+
+## 8. Report
+
+- The PDF's path (open it with `open`), and a five-line summary.
 - The decisions you made, costly-to-reverse ones first, each in one line with its reason, and the assumptions (A1, …): the user or mentor overrules any of them before the first `/feature` run, and you update the doc.
 - Open questions and risks.
 - The milestones as ready-to-run commands: `/feature <milestone>, per research/design/<slug>.md`.
