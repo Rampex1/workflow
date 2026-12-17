@@ -30,7 +30,7 @@ Anything you type is a message: a goal, a question or a reply. Commands start wi
 | anything in plain words | a cheap model reads it in context (what's running, the last run's reports, your last few exchanges) and answers ("how's the script going?", "yes, looks good"), opens what you asked to see ("open the guide"), or turns it into a goal and plans it, side by side with what's running ("yes, add that" becomes the full request) |
 | Enter | continues the last run (or finds the next work) |
 | `--help` | lists these commands |
-| `--voice` or `-v` | push-to-talk: speak, press Enter, and what you said goes in as if typed |
+| `--voice` or `-v` | push-to-talk: speak, press Enter, and what you said goes in as if typed; the answer is read aloud too |
 | `--status` | the board, printed here |
 | `--stop` / `--stop 2` | stops the newest run / run 2: closes its agents, skips what hasn't started |
 | `--good` / `--bad` [run] [task] | rates finished work (`--bad 2 thumbnail`); routing learns from it |
@@ -45,6 +45,8 @@ Anything you type is a message: a goal, a question or a reply. Commands start wi
 Each tool gets its own tab, named after the plan ("YouTube Video (Codex)"), with one pane per agent; panes close as agents finish. A new goal is planned knowing what's already running: it won't redo that work, can wait for a running task it needs (say, the script before the thumbnail), and tasks from different runs never change the same files at once.
 
 **Voice.** Speak instead of typing: `-v` records with your Mac's mic until you press Enter and [whisper.cpp](https://github.com/ggml-org/whisper.cpp) transcribes on this Mac, nothing goes to the cloud. One-time setup: `brew install whisper-cpp` and the model (`-v` tells you the exact command if it's missing); macOS asks once to let Rex use the microphone. `ORCHESTRATE_MIC=1` picks another input (numbers from `ffmpeg -f avfoundation -list_devices true -i ""`). macOS Dictation (fn twice) works at the prompt too.
+
+What you ask with `-v` is answered aloud as well as on screen, with your Mac's `say` (typed messages stay silent). Starting the next `-v` stops the reading. `ORCHESTRATE_VOICE=Samantha` picks the voice (names from `say -v '?'`; more in System Settings → Accessibility → Spoken Content); unset, it's your Mac's system voice.
 
 **While it plans or answers**, a grey line says which model is working, when one hits its limit and the next takes over, and every 30 seconds that it's still going.
 

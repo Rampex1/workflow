@@ -174,7 +174,7 @@ PROMPT_COMMANDS = [
     ("--allow codex|claude|antigravity", "let a tool go past its stop limit until you exit"),
     ("--open FILE|URL", "open it (code files open in nvim in Rex)"),
     ("--max / --normal", "switch mode for runs you start from now on"),
-    ("--voice, -v", "speak instead of typing; what you say goes in as typed"),
+    ("--voice, -v", "speak instead of typing; the answer is read aloud too"),
     ("--exit", "leave (Ctrl-D works too)"),
 ]
 PROMPT_HELP = "\n".join(f"{c:<34}{d}" for c, d in PROMPT_COMMANDS) + "\nEnter (empty line)                continue the last run"
@@ -293,7 +293,8 @@ def prompt_loop(a, workdir: Path, first: str | None = None) -> int:
                 continue
             finally:
                 prompt_active.clear()
-            if line in ("--voice", "-v"):  # speak instead of typing: what you said goes straight in
+            spoken = line in ("--voice", "-v")
+            if spoken:  # speak instead of typing: what you said goes straight in, and the answer is read out
                 line = _talk()
                 if not line:
                     continue
@@ -323,7 +324,8 @@ def prompt_loop(a, workdir: Path, first: str | None = None) -> int:
                 _start("", a, workdir, board, claims)  # Enter: continue the last run
             else:  # a goal, a question, or a reply like "yes": a cheap model reads it in context first
                 board.said("You", line)
-                threading.Thread(target=_triage, args=(line, a, workdir, board, claims), daemon=True).start()
+                threading.Thread(target=_triage, args=(line, a, workdir, board, claims, False, spoken),
+                                 daemon=True).start()
     finally:
         if inbox:
             listener.unregister()
@@ -619,10 +621,16 @@ def _rate(line: str, board: Board, router: TaskRouter) -> None:
         + ", ".join(f"{r.task_id} ({r.model_id})" for r in rated) + ". Routing takes it into account.[/]")
 
 
-def _triage(line: str, a, workdir: Path, board: Board, claims: Claims, from_phone: bool = False) -> None:
+def _triage(line: str, a, workdir: Path, board: Board, claims: Claims, from_phone: bool = False,
+            spoken: bool = False) -> None:
     """Answer it, or turn it into a goal and plan that: a cheap read-only model decides, knowing the
-    conversation, what's running and the last run's reports. from_phone: answers go to your phone too."""
-    back = _to_phone if from_phone else (lambda text: None)
+    conversation, what's running and the last run's reports. from_phone: answers go to your phone too;
+    spoken (you used -v): answers are read aloud too."""
+    to_phone = _to_phone if from_phone else (lambda text: None)
+    def back(text: str) -> None:
+        to_phone(text)
+        if spoken:
+            voice.speak(text.replace("▶ ", ""))
     router = _router(refresh=False)
     route = next((r for r in router.route("research", "low") if router.quota.remaining(r.cli) > 0), None)
     if route is None:  # nothing cheap left to read it: questions wait, anything else is planned

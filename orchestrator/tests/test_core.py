@@ -564,12 +564,15 @@ def test_a_reply_is_answered_and_only_real_work_is_planned(monkeypatch, tmp_path
     monkeypatch.setattr(cli, "_router", lambda **k: R())
     replies = iter([{"action": "reply", "reply": "Great, nothing to change.", "goal": ""},
                     {"action": "plan", "reply": "", "goal": "Add a confirm dialog before New game discards the save.",
-                     "label": "Confirm before New game"}])
+                     "label": "Confirm before New game"},
+                    {"action": "reply", "reply": "Two runs going.", "goal": ""}])
 
     def fake_execute(task_id, cli_, model, prompt, workdir, **kw):
         prompts.append(prompt)
         return ExecutionResult(task_id, cli_, model, "success", output=json.dumps(next(replies)))
     monkeypatch.setattr(cli, "execute", fake_execute)
+    spoken = []
+    monkeypatch.setattr(cli.voice, "speak", spoken.append)
     board = Board(R.quota, {})
     board.said("Orchestrator", "run 1 ended: should New game ask before discarding the save?")
     for line in ("yes looks good", "yes, do the confirm thing"):
@@ -578,6 +581,9 @@ def test_a_reply_is_answered_and_only_real_work_is_planned(monkeypatch, tmp_path
     assert started == [("Add a confirm dialog before New game discards the save.", "Confirm before New game")]
     assert "should New game ask" in prompts[1] and "You: yes looks good" in prompts[1]
     assert "Orchestrator: Great, nothing to change." in board.chat
+    assert not spoken  # typed messages get written answers only
+    cli._triage("how's it going?", None, tmp_path, board, None, spoken=True)  # asked with -v: read aloud too
+    assert spoken == ["Two runs going."]
 
 
 def test_a_finished_run_says_what_it_needs_from_you_and_whats_next():
