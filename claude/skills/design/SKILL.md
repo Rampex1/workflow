@@ -79,7 +79,23 @@ Don't stop for the user. Append each decision to `research/decisions.md`: the op
 
 Write it to `research/design/<slug>.md`, citing the `research/findings/` files it draws on.
 
-**The doc is the design, not the record of how you got there.** Everything you researched, both sketches, prototype results, every option you weighed and every review round stays in `research/` (findings, `decisions.md`). The doc states what will be built and why, the way a real design doc does: as short as the project allows, readable by the mentor in about 20 minutes, usually 3–8 pages (roughly 1,500–4,000 words) plus diagrams. No process narrative ("we researched…", "the sketches disagreed…"), no repeated findings: a decision gets its choice and a one-line reason with a link to its entry in `decisions.md`. Sections:
+**The doc is the design, not the record of how you got there.** Everything you researched, both sketches, prototype results, every option you weighed and every review round stays in `research/` (findings, `decisions.md`). The doc states what will be built and why, the way a real design doc does: as short as the project allows, readable by the mentor in about 20 minutes, usually 3–8 pages (roughly 1,500–4,000 words) plus diagrams. No process narrative ("we researched…", "the sketches disagreed…"), no repeated findings: a decision gets its choice and a one-line reason with a link to its entry in `decisions.md`.
+
+**Make it a pleasure to read, and keep it professional.** A reader should get the argument by skimming. Under the title:
+
+- **A status line:** status, date, decided by, the code version cited, and where the decisions and evidence live, separated by ` · `.
+- **A summary box:** a `>` quote block of under 150 words, opening with **In short.**, giving the problem in one or two sentences, what the design does as a short numbered list with each milestone's date, and what approving it approves.
+- **An at-a-glance table** when the goal is a number: today against the target.
+
+In the body:
+
+- Start each paragraph or list item that makes a point with a bold sentence that states it, so the bold text alone carries the argument.
+- Keep paragraphs to four lines or fewer. Put a comparison of options, numbers or cases in a table rather than prose.
+- Put the first diagram at the start of the proposed design.
+- Use GitHub alert callouts sparingly, at most about one a section: `> [!IMPORTANT]` for the target or what a reader must approve, `> [!WARNING]` for a trap that costs something if missed, `> [!NOTE]` for a limit of the evidence, `> [!TIP]` for a shortcut. The PDF draws each as a coloured box.
+- No emoji, exclamation marks or sales words.
+
+Sections:
 
 1. **Context and problem:** why this project exists.
 2. **Goals and non-goals.**
@@ -90,7 +106,7 @@ Write it to `research/design/<slug>.md`, citing the `research/findings/` files i
 7. **Risks and mitigations.**
 8. **Testing and rollout:** how each part will be verified, and how it ships safely.
 9. **Milestones:** small, ordered, each one implementable in a single `/feature` run, with its requirements and a "done means" written as concrete test cases: for each, the setup, the action and the exact expected result (status codes, values, files, messages), including at least one failure case, so `/feature` can turn them straight into tests.
-10. **Open questions.**
+10. **Open questions:** only those someone must decide, each naming who. A question that data will answer goes into Testing and rollout as a dated check, saying what result would change what. A question nothing depends on stays in `research/`. With none left, leave the section out.
 
 Cite every claim about the codebase (`path:line`) and every outside fact (URL). Mark anything you couldn't confirm as unverified.
 
