@@ -28,7 +28,7 @@ Subagents can't write there, so you save each finding after checking it. Each fi
 
 Read any existing `research/` first. If this project was started before (the session was compacted or resumed), continue from what's there: reuse findings that are still true, don't reopen decisions already in `decisions.md`, and don't research again what's already saved.
 
-Never edit code or anything outside `research/`. This skill produces a design, not an implementation.
+Never edit code or anything outside `research/`, except throwaway prototypes in a separate git worktree (step 4), deleted once their result is saved. This skill produces a design, not an implementation.
 
 ## 1. Requirements and questions
 
@@ -36,6 +36,7 @@ Gather context before writing anything, even when a requirements doc was given:
 
 - everything in `context/` at the repo root (requirement docs, notes, emails, specs dropped there by the user; it isn't committed), plus any files passed as arguments;
 - `CLAUDE.md` and any existing design docs;
+- **how this team designs and reviews**, so the design reads as "how we do it here": one `researcher` reads the repo's past design docs and ADRs, and, if `gh` works here, the review comments on recent merged pull requests (`gh pr list --state merged --limit 30`, then `gh api repos/{owner}/{repo}/pulls/<n>/comments` and `gh pr view <n> --comments`). It returns the conventions (naming, layering, error handling, testing, how features are flagged and rolled out) and what reviewers push back on, quoted with links. Save it as `research/findings/team-conventions.md`;
 - the codebase itself: launch `researcher` agents in parallel to map the code the project touches (entry points, similar features, how config, auth, deploys and tests work).
 
 Then present:
@@ -55,16 +56,23 @@ Choose the crew this project needs and say why. Typical members:
 
 Skip roles that add nothing. Launch the independent agents in parallel, in one message. Verify any finding a decision will rest on by reading the source yourself, then save each one to `research/findings/<topic>.md`.
 
-## 3. Key decisions
+## 3. Two independent designs
 
-For each decision that shapes the design, lay out two or three options with their tradeoffs (complexity, risk, cost, fit with existing code, what each makes harder later) and which requirements each serves best. Then decide:
+Before deciding anything, get two complete design sketches made independently from the same brief (the requirements, assumptions, findings and team conventions, but no preferred approach): one from a fresh general-purpose subagent, and one from another vendor's model if the session has one (for example `codex exec -s read-only -C <repo> "<brief>" -o <file>` when `command -v codex` succeeds), else from a second subagent told to favour the simplest design that meets the requirements. Each sketch covers components, data model, interfaces, main flows and its key decisions with reasons, in under two pages. Different models catch different problems, so two sketches cover more ground than one. Save both as `research/findings/sketch-<a|b>.md`.
+
+Compare them requirement by requirement: where they agree, that's likely right; where they differ, that's a key decision for step 4, with both approaches as options.
+
+## 4. Key decisions
+
+For each decision that shapes the design, lay out two or three options (including where the sketches differ) with their tradeoffs (complexity, risk, cost, fit with existing code, what each makes harder later) and which requirements each serves best. Then decide:
 
 - Choose the option that best serves the requirements, weighted by how much each matters; break ties toward what fits the existing code and is easier to reverse.
+- **Prove what's uncertain.** If an option depends on something that could fail in practice (an API or library behaving as assumed, performance at the required scale, compatibility with the existing code), build the smallest throwaway prototype that settles it, in a separate worktree (`git worktree add --detach <tmp> HEAD`, removed afterwards), and run it. Save what it showed, with the commands and output, as a finding. A run beats an argument.
 - For a decision that is costly to reverse (a data model, a public API, a new service or dependency), first give an independent agent the requirements, the findings and the options, without your preference, and ask it to make the strongest case for the option you're least inclined to pick. Use a model from another vendor if the session has one (for example Codex through its CLI); a fresh general-purpose agent otherwise. Change your choice if its case is better on the requirements.
 
 Don't stop for the user. Append each decision to `research/decisions.md`: the options, the choice, the reasons, "decided by /design", the date, the findings it rests on, whether it's costly to reverse, and what new fact would change it.
 
-## 4. Write the doc
+## 5. Write the doc
 
 Write it to `research/design/<slug>.md`, citing the `research/findings/` files it draws on. Sections:
 
@@ -76,17 +84,18 @@ Write it to `research/design/<slug>.md`, citing the `research/findings/` files i
 6. **Alternatives considered,** and why each lost.
 7. **Risks and mitigations.**
 8. **Testing and rollout:** how each part will be verified, and how it ships safely.
-9. **Milestones:** small, ordered, each one implementable in a single `/feature` run, with its requirements and a "done means" (the tests or checks that prove it).
+9. **Milestones:** small, ordered, each one implementable in a single `/feature` run, with its requirements and a "done means" written as concrete test cases: for each, the setup, the action and the exact expected result (status codes, values, files, messages), including at least one failure case, so `/feature` can turn them straight into tests.
 10. **Open questions.**
 
 Cite every claim about the codebase (`path:line`) and every outside fact (URL). Mark anything you couldn't confirm as unverified.
 
-## 5. Check and review
+## 6. Check and review
 
 - **Traceability:** every requirement maps to a part of the design and to a milestone. List any gaps and fix them.
-- **Adversarial review:** give the doc and the requirements (not your reasoning) to one or two reviewers with different lenses, for example `reviewer` for feasibility and correctness, and a general-purpose agent for requirements coverage and clarity to a new reader. Tell the `reviewer` its input is a design doc, not a diff: it checks that every `path:line` claim says what the doc says it does. Ask for findings by severity. Don't pre-judge: never tell a reviewer what not to flag. Fix the real ones; log each rejected finding in `research/decisions.md` with why. If blockers remain after two rounds, report them instead of looping.
+- **Pre-mortem:** give a fresh agent the doc and requirements and tell it: "It's three months later and this project failed. Write the most likely reasons, most likely first." Treat each plausible reason as a risk: fix the design or add it to Risks with a mitigation.
+- **Adversarial review:** give the doc and the requirements (not your reasoning) to reviewers with different lenses: `reviewer` for feasibility and correctness; a general-purpose agent for requirements coverage and clarity to a new reader; and one briefed with `research/findings/team-conventions.md` as the senior engineer on this team who will approve it, checking the design against the team's conventions and the pushback they usually give. Tell the `reviewer` its input is a design doc, not a diff: it checks that every `path:line` claim says what the doc says it does. Ask for findings by severity. Don't pre-judge: never tell a reviewer what not to flag. Fix the real ones; log each rejected finding in `research/decisions.md` with why. If blockers remain after two rounds, report them instead of looping.
 
-## 6. Report
+## 7. Report
 
 - The doc's path, and a five-line summary.
 - The decisions you made, costly-to-reverse ones first, each in one line with its reason, and the assumptions (A1, …): the user or mentor overrules any of them before the first `/feature` run, and you update the doc.
