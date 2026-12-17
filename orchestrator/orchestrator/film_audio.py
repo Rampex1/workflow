@@ -3,8 +3,12 @@ import json
 import os
 from datetime import datetime, timezone
 from pathlib import Path
+import math
 import shutil
+import subprocess
 import sys
+
+NEAR_BLACK = 0.0001  # docs/full-animation.md acceptance: near-black coverage at most 0.01 % of a frame
 
 
 def main():
@@ -61,5 +65,43 @@ def main():
         conn.close()
 
 
+def spans(sections, lead):
+    """Each section's [start, end) on the film's clock, as section.section_plan cuts them: from its voice start + lead
+    (section 0 from 0) to the next section's; the last ends with its voice, leaving out the named end screen."""
+    cuts = [0.0] + [s["start"] + lead for s in sections[1:]]
+    return list(zip(cuts, cuts[1:] + [sections[-1]["end"] + lead]))
+
+
+def gates(number):
+    """Print, as one JSON line, check.py's pace and fill per section of the master, and its near-black measure."""
+    sys.path[:0] = [str(Path("experiments/fullanim").resolve())]
+    import numpy as np
+    import check
+
+    video = f"work/{number}/long.mp4"
+    sections = json.loads(Path(f"work/{number}/words.json").read_text())["sections"]
+    decode = lambda vf: subprocess.Popen(["ffmpeg", "-v", "error", "-i", video, "-vf", vf, "-f", "rawvideo",
+                                          "-pix_fmt", "rgb24", "-"], stdout=subprocess.PIPE)
+    # check.main's near-black: share of r+g+b < 30, every 0.5 s at 480x270, streamed to keep memory flat
+    proc, black = decode("fps=2,scale=480:270"), []
+    while len(chunk := proc.stdout.read(480 * 270 * 3)) == 480 * 270 * 3:
+        black.append(float((np.frombuffer(chunk, np.uint8).reshape(270, 480, 3).astype(np.float32).sum(-1) < 30).mean()))
+    first = proc.wait()
+    # check.motion's frames: one a second at 320x180, the caption band dropped
+    proc = decode("fps=1,scale=320:180")
+    fs = np.frombuffer(proc.stdout.read(), np.uint8).reshape(-1, 180, 320, 3)[:, :153]
+    if first or proc.wait() or not len(fs) or not black:
+        raise SystemExit("could not decode " + video)
+    out, parts = [], spans(sections, check.section.FILM_LEAD)
+    for i, (a, b) in enumerate(parts):
+        m = check.pace_and_fill(list(fs[math.ceil(a):int(b)].astype(np.float32))) if b - a > 6 else None
+        dark = black[int(a * 2):None if i == len(parts) - 1 else int(b * 2)] or [0.0]  # the end screen counts
+        worst = max(range(len(dark)), key=dark.__getitem__)
+        out.append({"span": [a, b], "change": m and m["change"], "empty": m and m["empty"], "black": dark[worst],
+                    "black_at": int(a * 2) / 2 + worst / 2})
+    print(json.dumps({"sections": out, "targets": {"change": check.TARGET_CHANGE, "empty": check.TARGET_EMPTY,
+                                                   "black": NEAR_BLACK}}))
+
+
 if __name__ == "__main__":
-    main()
+    gates(sys.argv[2]) if sys.argv[1] == "gates" else main()

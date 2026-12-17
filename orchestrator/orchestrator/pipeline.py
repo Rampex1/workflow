@@ -135,11 +135,42 @@ def launch(a, root, data, router, new_dir, film=None):
                 saved[node.id] = {"result": result.to_dict(), "hashes": fingerprints(root, node.outputs)}
                 atomic_json(cache, saved)
 
-        run_dir = new_dir(root)
-        print(f"Run: {run_dir} · {len(done)} verified checkpoints reused", flush=True)
-        results = run_plan(plan, router.quota, root, run_dir, max_workers=a.workers, timeout_s=a.timeout * 60,
-                           router=router, review_mode="strict", restored=done, checkpoint=record,
-                           prepare=film.prepare if film else None)
+        # A film first runs without its final screening; failing gates or must-fix review items rebuild the named
+        # sections (and everything after them) through the same checkpoints, at most film.rounds times.
+        held, rounds = set(film.final if film else ()), 0
+        nodes = {t.id: t for t in plan.tasks}
+        prompts = {k: t.prompt for k, t in nodes.items()}
+        while True:
+            run_dir = new_dir(root)
+            print(f"Run: {run_dir} · {len(done)} verified checkpoints reused", flush=True)
+            part = TaskPlan(plan.goal, plan.name, plan.planner, [t for t in plan.tasks if t.id not in held])
+            results = run_plan(part, router.quota, root, run_dir, max_workers=a.workers, timeout_s=a.timeout * 60,
+                               router=router, review_mode="strict",
+                               restored={k: v for k, v in done.items() if k not in held}, checkpoint=record,
+                               prepare=film.prepare if film else None)
+            redo = film.rebuilds(results) if held else {}
+            if redo and rounds == film.rounds:
+                print(f"The master still fails after {rounds} rebuild rounds. Fix by hand, then repeat the "
+                      "command or use --restart <task>:")
+                for key, why in redo.items():
+                    print(f"{key}:\n{why}")
+                return 1
+            if redo:
+                rounds += 1
+                print(f"Rebuild round {rounds} of {film.rounds}: {', '.join(redo)}", flush=True)
+                for key, why in redo.items():
+                    nodes[key].prompt = (prompts[key] + f"\nWhat to fix (rebuild round {rounds}; measured on the "
+                                         "master by check.py or found by the independent 480p review; times are "
+                                         f"film times):\n{why}\nKeep what works, re-render and re-check.")
+                    saved.pop(key, None)
+            elif held and all(r.status == "success" for r in results.values()):
+                held = set()  # the master passed: now the screening
+            else:
+                break
+            done = restore(plan, root, saved)
+            for key in set(saved) - set(done):
+                del saved[key]
+            atomic_json(cache, saved)
         if any(r.status != "success" for r in results.values()):
             failed = [t for t in plan.tasks if results[t.id].status == "failed"]
             if pause_for_quota(router, failed):
@@ -155,7 +186,7 @@ def launch(a, root, data, router, new_dir, film=None):
             try:
                 film.verify()
             except (ValueError, OSError, subprocess.SubprocessError, KeyError, TypeError):
-                print("Export verification failed. Use --restart export or --restart covers after diagnosis.")
+                print("Export verification failed. Use --restart export, covers or covers-alt after diagnosis.")
                 raise
         if a.check:
             subprocess.run(shlex.split(a.check), cwd=root, check=True, timeout=a.timeout * 60)

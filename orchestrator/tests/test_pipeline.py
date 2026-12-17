@@ -119,9 +119,14 @@ def test_film_dry_run_and_ready_gate(tmp_path, setup, monkeypatch):
         conn.execute("UPDATE loop SET state='ready'")
     assert cli.main(["film", "--dry-run", "--workdir", str(tmp_path)]) == 0
     tasks = {t["id"]: t for t in f.plan()["tasks"]}
-    assert all(t["provider"] == "codex" for t in tasks.values())
+    assert {k for k, t in tasks.items() if t["provider"] != "codex"} == {"covers-alt", "watch"}
+    assert all(tasks[k]["provider"] == "claude" for k in ("covers-alt", "watch"))
     assert tasks["export"]["depends_on"] == ["section-0", "section-1"]
-    assert tasks["audit"]["depends_on"] == ["export", "covers"]
+    assert tasks["watch"]["depends_on"] == ["export"] and f.review in tasks["watch"]["outputs"]
+    assert tasks["audit"]["depends_on"] == ["export", "covers", "covers-alt", "watch"]
+    thumbs = [o for t in tasks.values() for o in t["outputs"] if "/thumb-" in o]
+    assert sorted(thumbs) == [f"videos/8/thumb-{k}.jpg" for k in "1234ab"]
+    assert not any("navy" in t["prompt"] and "never" not in t["prompt"] for t in tasks.values())
     assert not setup[1]
 
 
@@ -130,8 +135,8 @@ def test_master_gate(tmp_path, monkeypatch):
     work = tmp_path / f.work
     work.mkdir(parents=True)
     (work / "words.json").write_text(json.dumps(dict(duration=60, words=[{}], sections=[{}, {}])))
-    for letter in "ab":
-        (tmp_path / f.video / f"thumb-{letter}.jpg").write_text(letter)
+    for name, text in zip("1234ab", "123413"):
+        (tmp_path / f.video / f"thumb-{name}.jpg").write_text(text)
     streams = [dict(codec_type="video", width=1920, height=1080, duration=73),
                dict(codec_type="audio", duration=73)]
     monkeypatch.setattr(film, "streams", lambda p: streams if p.suffix == ".mp4" else
@@ -139,6 +144,10 @@ def test_master_gate(tmp_path, monkeypatch):
     stats = {"input_i": "-14", "input_tp": "-1.6"}
     monkeypatch.setattr(film.subprocess, "run", lambda *a, **kw: type("Result", (), {"stderr": json.dumps(stats)}))
     f.verify()
+    (tmp_path / f.video / "thumb-b.jpg").write_text("5")
+    with pytest.raises(ValueError, match="copies"):
+        f.verify()
+    (tmp_path / f.video / "thumb-b.jpg").write_text("3")
     stats["input_tp"] = "-0.1"
     with pytest.raises(ValueError, match="peak"):
         f.verify()
@@ -184,30 +193,80 @@ def test_film_recipe_complete_replay(tmp_path, setup, monkeypatch):
     monkeypatch.setenv("FYT_LOOP_HOME", str(tmp_path))
     monkeypatch.setattr(film.Film, "ready", lambda self: None)
     audio = []
-    monkeypatch.setattr(film.Film, "bridge", lambda self, op: audio.append(op))
+    monkeypatch.setattr(film.Film, "bridge", lambda self, op, capture=False: audio.append(op))
     monkeypatch.setattr(film.Film, "verify", lambda self: None)
+    monkeypatch.setattr(film.Film, "gates", lambda self: {})
+    calls, _ = fake_film(f, tmp_path, monkeypatch)
+    args = ["film", "8", "--workdir", str(tmp_path)]
+    assert cli.main(args) == 0 and set(calls) == {t["id"] for t in f.plan()["tasks"]}
+    calls.clear()
+    assert cli.main(args) == 0 and not calls
+    assert cli.main(args + ["--restart", "covers"]) == 0
+    assert calls == ["covers", "audit"] and audio == ["audio"]
+
+
+def fake_film(f, tmp_path, monkeypatch):
+    """Builders that write their files and record their prompts. `review` holds the 480p review's must-fix list."""
+    monkeypatch.setenv("FYT_LOOP_HOME", str(tmp_path))
+    monkeypatch.setattr(film.Film, "ready", lambda self: None)
     tasks = {t["id"]: t for t in f.plan()["tasks"]}
-    calls = []
+    calls, prompts, review = [], {}, {}
     original = runner.execute
 
     def produce(key, provider, model, prompt, root, **kw):
         if key.endswith("-review"):
             return original(key, provider, model, prompt, root, **kw)
-        assert provider == "codex"
+        assert provider == tasks[key]["provider"]
         calls.append(key)
+        prompts[key] = prompt
         for name in tasks[key]["outputs"] + tasks[key].get("tracked", []):
             target = root / name
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text("fixture")
+            target.write_text(json.dumps({"must_fix": review}) if name == f.review else f"fixture {len(calls)}")
+        if key == "watch":
+            review.clear()  # the next round's review finds nothing
         return ExecutionResult(key, provider, model, "success", output="done")
 
     monkeypatch.setattr(runner, "execute", produce)
-    args = ["film", "8", "--workdir", str(tmp_path)]
-    assert cli.main(args) == 0 and set(calls) == set(tasks)
-    calls.clear()
-    assert cli.main(args) == 0 and not calls
-    assert cli.main(args + ["--restart", "covers"]) == 0
-    assert calls == ["covers", "audit"] and audio == ["audio"]
+    return calls, (prompts, review)
+
+
+@pytest.mark.parametrize("fixed_after", [1, 9])
+def test_film_rebuilds_failing_sections(tmp_path, setup, monkeypatch, fixed_after):
+    f = build_film(tmp_path)
+    monkeypatch.setattr(film.Film, "prepare", lambda self, task: None)
+    monkeypatch.setattr(film.Film, "verify", lambda self: None)
+    calls, (prompts, review) = fake_film(f, tmp_path, monkeypatch)
+    measured = []
+
+    def gates(self):
+        measured.append(1)
+        return {} if len(measured) > fixed_after else {"section-1": "master 40.0–80.0 s, pace: 40 %"}
+
+    monkeypatch.setattr(film.Film, "gates", gates)
+    review.update({"section-0": ["[3–5] label in the bottom band"], "watch": ["ignored"]})
+    code = cli.main(["film", "8", "--workdir", str(tmp_path)])
+    if fixed_after == 1:  # round 1: gate + review rebuild; round 2 passes; then the screening
+        assert code == 0 and calls.count("section-1") == 2 and calls.count("section-0") == 2
+        assert calls.count("export") == 2 and calls.count("audit") == 1 and calls[-1] == "audit"
+        assert "label in the bottom band" in prompts["section-0"] and "pace: 40 %" not in prompts["section-0"]
+    else:  # the first build plus two rebuild rounds, then a reported failure without screening
+        assert code == 1 and calls.count("section-1") == 3 and "audit" not in calls
+    assert "What to fix" in prompts["section-1"] and "pace: 40 %" in prompts["section-1"]
+
+
+def test_gate_spans_and_failures():
+    from orchestrator.film_audio import spans
+    sections = [{"start": 0.0, "end": 27.5}, {"start": 28.0, "end": 60.0}, {"start": 61.0, "end": 90.0}]
+    assert spans(sections, 1.0) == [(0.0, 29.0), (29.0, 62.0), (62.0, 91.0)]
+    ok = dict(change=.6, empty=.4, black=0.0, black_at=0.0, span=[0, 29])
+    data = {"targets": {"change": .5, "empty": .6, "black": .0001},
+            "sections": [ok, {**ok, "change": .42, "span": [29, 62]}, {**ok, "change": None, "empty": .7,
+                                                                       "black": .002, "black_at": 70.5}]}
+    out = film.failures(data)
+    assert set(out) == {"section-1", "section-2"}
+    assert "29.0–62.0 s" in out["section-1"] and "42%" in out["section-1"] and "50%" in out["section-1"]
+    assert "pace" not in out["section-2"] and "70% empty" in out["section-2"] and "at 70.5 s" in out["section-2"]
 
 
 def test_atomic_on_failure(tmp_path):
