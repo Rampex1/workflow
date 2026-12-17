@@ -28,6 +28,8 @@ Subagents can't write there, so you save each finding after checking it. Each fi
 
 Read any existing `research/` first. If this project was started before (the session was compacted or resumed), continue from what's there: reuse findings that are still true, don't reopen decisions already in `decisions.md`, and don't research again what's already saved.
 
+**A new idea with no precedent is fine.** If there's no repo, no git, no `gh` access, or no past design docs or pull requests to learn from, skip whatever needs them and carry on; never stop or fail for it. Then `research/` goes in the current folder, the team's conventions come from common practice for the chosen stack (say so), prototypes go in a temporary folder, and the doc's "Current state" says there is no existing system. The report says what was skipped and why.
+
 Never edit code or anything outside `research/`, except throwaway prototypes in a separate git worktree (step 4), deleted once their result is saved. This skill produces a design, not an implementation.
 
 ## 1. Requirements and questions
@@ -36,7 +38,7 @@ Gather context before writing anything, even when a requirements doc was given:
 
 - everything in `context/` at the repo root (requirement docs, notes, emails, specs dropped there by the user; it isn't committed), plus any files passed as arguments;
 - `CLAUDE.md` and any existing design docs;
-- **how this team designs and reviews**, so the design reads as "how we do it here": one `researcher` reads the repo's past design docs and ADRs, and, if `gh` works here, the review comments on recent merged pull requests (`gh pr list --state merged --limit 30`, then `gh api repos/{owner}/{repo}/pulls/<n>/comments` and `gh pr view <n> --comments`). It returns the conventions (naming, layering, error handling, testing, how features are flagged and rolled out) and what reviewers push back on, quoted with links. Save it as `research/findings/team-conventions.md`;
+- **how this team designs and reviews**, so the design reads as "how we do it here": one `researcher` reads the repo's past design docs and ADRs, and, if `gh` works here, the review comments on recent merged pull requests (`gh pr list --state merged --limit 30`, then `gh api repos/{owner}/{repo}/pulls/<n>/comments` and `gh pr view <n> --comments`). It returns the conventions (naming, layering, error handling, testing, how features are flagged and rolled out) and what reviewers push back on, quoted with links. Save it as `research/findings/team-conventions.md`. If there's nothing to read (a new repo, `gh` not logged in for this host, no merged pull requests), it says so in one line and you carry on;
 - the codebase itself: launch `researcher` agents in parallel to map the code the project touches (entry points, similar features, how config, auth, deploys and tests work).
 
 Then present:
