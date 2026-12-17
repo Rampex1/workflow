@@ -864,3 +864,30 @@ def test_planner_test_command_must_run_without_a_shell():
     assert plan_check('{"check": "uv run pytest -q"}') == "uv run pytest -q"
     assert plan_check('{"check": "cd app && npm test"}') == ""
     assert plan_check('{"tasks": []}') == ""
+
+
+def test_asking_for_a_video_starts_the_film_recipe_in_its_own_tab(monkeypatch, tmp_path):
+    import orchestrator.cli as cli
+    from orchestrator.models import ExecutionResult, Route
+    from orchestrator.ui import Board
+    started, opened, phone = [], [], []
+    monkeypatch.setattr(cli, "say", lambda *a: None)
+    monkeypatch.setattr(cli, "_start", lambda *a, **k: started.append(a))
+    monkeypatch.setattr(cli, "follow_up_context", lambda w: "")
+    monkeypatch.setattr(cli, "_to_phone", lambda text, *a: phone.append(text))
+    monkeypatch.setattr(cli, "in_rex", lambda: True)
+    monkeypatch.setattr(cli, "_rex", lambda *args: opened.append(args))
+    monkeypatch.setattr(cli.sys, "argv", ["/bin/orchestrate"])
+
+    class R:
+        quota = QuotaStore(tmp_path / "q.json")
+        def route(self, skill, complexity):
+            return [Route("claude", "haiku", "claude-haiku-5-5", "low", 5)]
+    monkeypatch.setattr(cli, "_router", lambda **k: R())
+    out = {"action": "film", "reply": "", "goal": "", "label": "", "open": [], "video": 7}
+    monkeypatch.setattr(cli, "execute", lambda tid, c, m, *a, **k: ExecutionResult(tid, c, m, "success",
+                                                                                 output=json.dumps(out)))
+    cli._triage("make video 7", None, tmp_path, Board(R.quota, {}), None, from_phone=True)
+    assert not started and opened == [("window", "new", "Film 7", "--focus=false", "--", "/bin/orchestrate", "film", "7")]
+    assert "orchestrate film 7" in phone[0]
+    assert "film" in cli.TRIAGE_SCHEMA["properties"]["action"]["enum"]

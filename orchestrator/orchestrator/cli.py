@@ -17,7 +17,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .models import COMPLEXITIES, ExecutionResult
-from .panes import TAB_NAMES, in_rex
+from .panes import TAB_NAMES, _rex, in_rex
 from .planner import build_plan
 from .quota import QuotaStore
 from .resume import follow_up_context, resume_context
@@ -213,6 +213,12 @@ colleague would:
 - "open": it only wants to see something: a file, folder or web page ("open the file", "show me the
   guide"). Put in "open" the paths (relative to the project) or URLs to open; the orchestrator opens
   them itself at once, so never plan an agent for this. "reply" is "" or a one-line note.
+- "film": it asks to make, build, animate or finish a video for the Not to Scale YouTube channel (the
+  faceless-yt project), or to resume one. The orchestrator starts its film recipe, which builds the video
+  the Friday loop marked ready, with the channel's own checks; never plan agents for this yourself. Put the
+  video number in "video" if the user names one, else 0. "reply" is "" or a one-line note. Scripts, topic
+  ideas or other work on the channel's code are "plan", not "film".
+In every action but "film", "video" is 0.
 If you can't tell, choose "reply" and ask one short question back.
 
 ## Conversation so far (oldest first)
@@ -228,8 +234,9 @@ If you can't tell, choose "reply" and ask one short question back.
 {line}"""
 
 TRIAGE_SCHEMA = {"type": "object", "additionalProperties": False,
-                 "required": ["action", "reply", "goal", "label", "open"],
-                 "properties": {"action": {"type": "string", "enum": ["reply", "plan", "open"]},
+                 "required": ["action", "reply", "goal", "label", "open", "video"],
+                 "properties": {"action": {"type": "string", "enum": ["reply", "plan", "open", "film"]},
+                                "video": {"type": "integer"},
                                 "reply": {"type": "string"}, "goal": {"type": "string"}, "label": {"type": "string"},
                                 "open": {"type": "array", "items": {"type": "string"}}}}
 
@@ -662,6 +669,8 @@ def _triage(line: str, a, workdir: Path, board: Board, claims: Claims, from_phon
     if reply:
         board.said("Orchestrator", reply)
         say(Markdown(f"● {reply}"))
+    if action == "film":
+        return back((reply + "\n\n" if reply else "") + _film(out.get("video") or 0))
     if action == "open":
         _open(targets, workdir)
         return back((reply + "\n\n" if reply else "") + f"Opened {', '.join(targets)} on your Mac.")
@@ -670,6 +679,22 @@ def _triage(line: str, a, workdir: Path, board: Board, claims: Claims, from_phon
         return _start(goal or line, a, workdir, board, claims, label=label if goal else "", from_phone=from_phone)
     if reply:
         back(reply)
+
+
+def _film(n: int) -> str:
+    """Start `orchestrate film [n]` in its own Rex tab (it runs for hours); outside Rex, say how to start it."""
+    argv = [sys.argv[0], "film", *([str(n)] if n > 0 else [])]
+    title = f"Film {n}" if n > 0 else "Film"
+    if in_rex():
+        try:
+            _rex("window", "new", title, "--focus=false", "--", *argv)
+            msg = f"Started `orchestrate {' '.join(argv[1:])}` in a new Rex tab, \"{title}\"."
+        except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
+            msg = f"Couldn't open a tab for the film ({exc}). Run `orchestrate {' '.join(argv[1:])}` yourself."
+    else:
+        msg = f"Run `orchestrate {' '.join(argv[1:])}` in a terminal to build it."
+    say(f"[grey50]  ⋯ {escape(msg)}[/]")
+    return msg
 
 
 def _open(targets: list[str], workdir: Path) -> None:
