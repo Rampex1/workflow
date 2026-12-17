@@ -3,6 +3,7 @@
     uv run --with markdown python ~/.claude/skills/design/md2pdf.py research/design/<slug>.md
 """
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -25,9 +26,17 @@ a { color: #0b5cad; text-decoration: none; } blockquote { color: #555; border-le
 """
 
 
+def to_html(text: str) -> str:
+    # GitHub starts a list right after a paragraph line; Python-Markdown needs a blank line first.
+    text = re.sub(r"(?m)^((?![ \t]*(?:[-*+]|\d+\.)\s).+)\n(?=[ \t]*(?:[-*+]|\d+\.)\s)", r"\1\n\n", text)
+    # GitHub nests a list at 2-3 spaces; Python-Markdown wants 4 per level, so double a list line's indent.
+    text = re.sub(r"(?m)^( +)(?=(?:[-*+]|\d+\.)\s)", lambda m: m.group(1) * 2, text)
+    return markdown.markdown(text, extensions=["tables", "fenced_code", "sane_lists", "toc"])
+
+
 def main(md_path: str) -> Path:
     src = Path(md_path).resolve()
-    body = markdown.markdown(src.read_text(), extensions=["tables", "fenced_code", "sane_lists", "toc"])
+    body = to_html(src.read_text())
     html = src.with_suffix(".print.html")  # beside the doc, so its relative image paths resolve
     pdf = src.with_suffix(".pdf")
     html.write_text(f"<!DOCTYPE html><html><head><meta charset='utf-8'><title>{src.stem}</title>"
