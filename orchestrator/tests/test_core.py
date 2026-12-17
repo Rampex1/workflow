@@ -798,3 +798,24 @@ def test_startup_shows_the_last_run_in_a_line_not_its_whole_goal(tmp_path):
     last, next_, enter = banner(tmp_path)
     assert last == "Last run: Draft follow-up · 1/1 tasks done" and next_.startswith("Next: more") and enter == "does that"
     assert len(next_) < 80
+
+
+def test_reviewer_is_never_weaker_than_the_writer(monkeypatch, tmp_path):
+    import threading
+    from orchestrator import runner
+    from orchestrator.models import ExecutionResult
+    from orchestrator.ui import PlainLog
+    writer = ModelProfile("opus", "claude", "opus", cost=4, skills={"coding": 9.5, "review": 9.5})
+    weak = ModelProfile("sol", "codex", "sol", cost=2, skills={"coding": 9, "review": 8})
+    strong = ModelProfile("astra", "codex", "astra", cost=5, skills={"coding": 9.5, "review": 9.5})
+    verdict = '{"verdict": "pass", "problems": [], "summary": ""}'
+    monkeypatch.setattr(runner, "execute", lambda tid, cli, model, *a, **k:
+                        ExecutionResult(tid, cli, model, "success", output=verdict))
+    monkeypatch.setattr(runner.tokens, "read", lambda *a: None)
+    node = TaskNode("t", "T", "coding", "high", "p")
+    done = ExecutionResult("t", "claude", "opus", "success", output="did it", model_id="opus")
+    for models, expect in (([writer, weak, strong], "codex/astra"),  # the strong other vendor
+                           ([writer, weak], "claude/opus")):  # none: a fresh session of an equal model, not sol
+        r = router(tmp_path, *models)
+        run = runner._Run(r.quota, tmp_path, tmp_path, False, 60, None, PlainLog(), r, "auto", threading.Event(), {})
+        assert run.review(node, done, 0)["reviewer"] == expect

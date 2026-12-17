@@ -193,9 +193,15 @@ class _Run:
         return self.review_mode in ("all", "strict") or (self.review_mode == "auto" and node.complexity != "low")
 
     def review(self, node: TaskNode, res: ExecutionResult, round_: int) -> dict | None:
-        """Ask another vendor (else another model) to check the work. None = nobody could review."""
+        """Ask a reviewer at least as strong as the writer: another vendor's if one is, else a fresh session of a
+        strong enough model (even the writer's own). A weaker reviewer makes good work worse: Codex reviewing
+        Claude's code took it from 91% to 83% correct (arXiv 2607.21656). None = nobody could review."""
         ranked = self.router.route("review", node.complexity)
-        routes = [r for r in ranked if r.cli != res.cli] or [r for r in ranked if r.model != res.model]
+        skill = {m.id: m.skills for m in getattr(self.router, "models", [])}
+        need = skill.get(res.model_id, {}).get(node.skill, 0.0)
+        strong = [r for r in ranked if skill.get(r.model_id, {}).get("review", 0.0) >= need]
+        routes = ([r for r in strong if r.cli != res.cli] or strong
+                  or [r for r in ranked if r.cli != res.cli] or [r for r in ranked if r.model != res.model])
         prompt = REVIEW_PROMPT.format(task=node.prompt, report=res.output.strip()[:4000],
                                       files=", ".join(node.writes) if node.writes != ["."] else "anything it changed")
         for r in routes[:2]:
