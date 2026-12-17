@@ -85,7 +85,8 @@ def gates(number):
     # check.main's near-black: share of r+g+b < 30, every 0.5 s at 480x270, streamed to keep memory flat
     proc, black = decode("fps=2,scale=480:270"), []
     while len(chunk := proc.stdout.read(480 * 270 * 3)) == 480 * 270 * 3:
-        black.append(float((np.frombuffer(chunk, np.uint8).reshape(270, 480, 3).astype(np.float32).sum(-1) < 30).mean()))
+        frame = np.frombuffer(chunk, np.uint8).reshape(270, 480, 3).astype(np.float32)
+        black.append(float((frame.sum(-1) < 30).mean()))
     first = proc.wait()
     # check.motion's frames: one a second at 320x180, the caption band dropped
     proc = decode("fps=1,scale=320:180")
