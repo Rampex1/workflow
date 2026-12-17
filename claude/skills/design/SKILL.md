@@ -9,7 +9,9 @@ argument-hint: <project description, or paths to the requirement docs>
 
 Project: $ARGUMENTS
 
-You are the orchestrator. The deliverable is a design doc that the user and their mentor can approve with few changes, and a milestone list they can implement one `/feature` run at a time. Corrections are cheapest before the doc is written, so all questions and key decisions come up first.
+You are the orchestrator. The deliverable is a design doc that the user and their mentor can approve with few changes, and a milestone list they can implement one `/feature` run at a time.
+
+**Decide; don't ask.** Weigh every key decision yourself, against the requirements and the research, the way a senior engineer would, and record each choice with its reasons so the user or mentor can overrule it afterwards. Fill gaps in the requirements with stated assumptions. Stop to ask only when a missing fact would change the whole design and no assumption is defensible (for example: which system this must build on, a hard legal or budget limit), and then ask just that.
 
 A subagent knows only its brief, so give each one a self-contained brief: the goal, the relevant files or links, and what to return. Check what they return against the sources; don't trust a summary.
 
@@ -40,9 +42,9 @@ Then present:
 
 - **Requirements,** numbered (R1, R2, …): functional, non-functional (performance, scale, security, cost), and constraints. Mark each one as stated (cite the file in `context/` or the user's words) or inferred (cite the code it's inferred from).
 - **Non-goals:** what this project won't do.
-- **Questions** only the user or their mentor can answer. Don't ask anything the code or `context/` already answers; ask the rest now, don't guess.
+- **Assumptions** (A1, A2, …) for what only the user or their mentor could say: the most reasonable answer from the code, `context/`, the research and common practice, each with its basis. Carry on with them; they're listed in the report for the user to correct.
 
-Stop until the user answers. Update the requirements with their answers.
+Don't stop here, unless a missing fact is the kind the rule above says to ask about.
 
 ## 2. Crew and research
 
@@ -53,9 +55,14 @@ Choose the crew this project needs and say why. Typical members:
 
 Skip roles that add nothing. Launch the independent agents in parallel, in one message. Verify any finding a decision will rest on by reading the source yourself, then save each one to `research/findings/<topic>.md`.
 
-## 3. Key decisions, then STOP
+## 3. Key decisions
 
-For each decision that shapes the design, give two or three options with tradeoffs (complexity, risk, cost, fit with existing code), your recommendation, and which requirements it serves. Stop and get the user's choices before writing the doc. Append each decision to `research/decisions.md`: the options, the choice, who approved it, the date, and the findings it rests on.
+For each decision that shapes the design, lay out two or three options with their tradeoffs (complexity, risk, cost, fit with existing code, what each makes harder later) and which requirements each serves best. Then decide:
+
+- Choose the option that best serves the requirements, weighted by how much each matters; break ties toward what fits the existing code and is easier to reverse.
+- For a decision that is costly to reverse (a data model, a public API, a new service or dependency), first give an independent agent the requirements, the findings and the options, without your preference, and ask it to make the strongest case for the option you're least inclined to pick. Use a model from another vendor if the session has one (for example Codex through its CLI); a fresh general-purpose agent otherwise. Change your choice if its case is better on the requirements.
+
+Don't stop for the user. Append each decision to `research/decisions.md`: the options, the choice, the reasons, "decided by /design", the date, the findings it rests on, whether it's costly to reverse, and what new fact would change it.
 
 ## 4. Write the doc
 
@@ -82,6 +89,6 @@ Cite every claim about the codebase (`path:line`) and every outside fact (URL). 
 ## 6. Report
 
 - The doc's path, and a five-line summary.
-- Decisions that need the mentor's sign-off.
+- The decisions you made, costly-to-reverse ones first, each in one line with its reason, and the assumptions (A1, …): the user or mentor overrules any of them before the first `/feature` run, and you update the doc.
 - Open questions and risks.
 - The milestones as ready-to-run commands: `/feature <milestone>, per research/design/<slug>.md`.
