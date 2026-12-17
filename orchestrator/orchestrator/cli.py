@@ -178,7 +178,7 @@ PROMPT_COMMANDS = [
     ("--voice, -v", "speak instead of typing; the answer is read aloud too"),
     ("/design WHAT, /feature WHAT…", "run one of your skills on it, in its own tab (only when you type it)"),
     ("/film [N]", "build the ready channel video (or video N) in its own tab: orchestrate film"),
-    ("/max, /normal", "same as --max / --normal"),
+    ("/effort [max|normal]", "show or switch the mode for runs you start from now on (same as --max / --normal)"),
     ("--exit", "leave (Ctrl-D works too)"),
 ]
 PROMPT_HELP = "\n".join(f"{c:<34}{d}" for c, d in PROMPT_COMMANDS) + "\nEnter (empty line)                continue the last run"
@@ -272,7 +272,7 @@ def prompt_loop(a, workdir: Path, first: str | None = None) -> int:
     banner(workdir.name, *last_run(workdir))
     if a.max:
         console.print("[bold yellow]Max mode:[/][yellow] best models, top effort, every task reviewed, no stop limits. "
-                      "--normal switches back.[/]")
+                      "/effort normal switches back.[/]")
     if first is not None:
         _start(first, a, workdir, board, claims)
         a.plan_file = None  # later goals are planned live
@@ -321,8 +321,8 @@ def prompt_loop(a, workdir: Path, first: str | None = None) -> int:
             leaving = False
             if line.startswith("--"):
                 _command(line, a, workdir, board, router)
-            elif SKILL_CALL.match(line) and SKILL_CALL.match(line).group(1) in ("max", "normal"):
-                _command("--" + line[1:], a, workdir, board, router)  # /max = --max
+            elif SKILL_CALL.match(line) and SKILL_CALL.match(line).group(1) == "effort":
+                _effort(line, a, lambda cmd: _command(cmd, a, workdir, board, router))
             elif SKILL_CALL.match(line):
                 board.said("You", line)
                 _skill(line, workdir, board)
@@ -380,7 +380,7 @@ def _command(line: str, a, workdir: Path, board: Board, router: TaskRouter) -> N
         if not a.max:
             router.quota.allowed.clear()
         say("[bold yellow]Max mode[/][yellow] for runs you start from now on: best models, top effort, every task "
-            "reviewed, no stop limits. --normal to go back.[/]" if a.max else
+            "reviewed, no stop limits. /effort normal to go back.[/]" if a.max else
             "[grey50]Normal mode for runs you start from now on; stop limits are back on.[/]")
     else:
         say(f"[grey50]No command --{escape(cmd)}. --help lists them.[/]")
@@ -403,8 +403,8 @@ def _phone_inbox(inbox: Path, a, workdir: Path, board: Board, claims: Claims) ->
             if line.startswith("--"):  # a command, typed or from a button
                 _phone_command(line, a, workdir, board, claims)
                 continue
-            if SKILL_CALL.match(line) and SKILL_CALL.match(line).group(1) in ("max", "normal"):
-                _phone_command("--" + line[1:], a, workdir, board, claims)
+            if SKILL_CALL.match(line) and SKILL_CALL.match(line).group(1) == "effort":
+                _to_phone(_effort(line, a, lambda cmd: _command(cmd, a, workdir, board, _router(refresh=False))))
                 continue
             if SKILL_CALL.match(line):
                 board.said("You (from your phone)", line)
@@ -712,6 +712,18 @@ def _skill(line: str, workdir: Path, board: Board) -> str:
     model, effort = (route.model, route.effort) if route else ("opus", "")
     return _tab(f"/{name}", interactive_command("claude", model, effort, line, workdir), workdir, board,
                 f'claude "{line}"', f" ({model})")
+
+
+def _effort(line: str, a, switch) -> str:
+    """`/effort max|normal`, like Claude Code's /effort: the mode for runs you start from now on. Alone: which it is."""
+    want = (line.split()[1:] or [""])[0].lower()
+    if want in ("max", "normal"):
+        switch(f"--{want}")
+        return f"Effort: {want}, for runs you start from now on."
+    msg = (f"Effort: {'max' if a.max else 'normal'}. /effort max goes all out (best models, top effort, every task "
+           "reviewed and tried twice, no stop limits); /effort normal goes easy on your plans.")
+    say(f"[grey50]● {msg}[/]")
+    return msg
 
 
 def _tab(title: str, argv: list[str], workdir: Path, board: Board, by_hand: str, extra: str = "") -> str:

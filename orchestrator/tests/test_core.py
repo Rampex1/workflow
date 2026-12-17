@@ -895,3 +895,13 @@ def test_slash_runs_your_skill_or_the_film_only_when_typed(monkeypatch, tmp_path
     assert not cli.SKILL_CALL.match("/tmp/shot.png what is this") and not cli.SKILL_CALL.match("/Users/me/a.png")
     from orchestrator.planner import PLAN_PROMPT
     assert "Spec first" not in PLAN_PROMPT  # design is /design's job, run only when you type it
+
+
+def test_effort_switches_mode_like_claude_code(monkeypatch):
+    import argparse
+    import orchestrator.cli as cli
+    monkeypatch.setattr(cli, "say", lambda *a: None)
+    a, ran = argparse.Namespace(max=False), []
+    assert "Effort: normal" in cli._effort("/effort", a, ran.append) and not ran
+    assert cli._effort("/effort max", a, ran.append) == "Effort: max, for runs you start from now on."
+    assert ran == ["--max"] and cli.SKILL_CALL.match("/effort max").group(1) == "effort"

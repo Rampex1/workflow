@@ -32,7 +32,7 @@ Anything you type is a message: a goal, a question or a reply. Commands start wi
 | `--help` | lists these commands |
 | `/design WHAT`, `/feature WHAT`, … | runs that skill of yours (from `../claude/skills/`) on WHAT with Claude Code, best Claude model, in its own Rex tab in this project. Skills and the film run only when you type them, never because a message sounds like one |
 | `/film` or `/film 7` | builds the ready channel video (or video 7) in its own tab, same as `orchestrate film` |
-| `/max`, `/normal` | same as `--max` / `--normal` |
+| `/effort`, `/effort max`, `/effort normal` | like Claude Code's `/effort`: shows the mode, or switches it for the runs you start from then on (same as `--max` / `--normal`) |
 | `--voice` or `-v` | push-to-talk: speak, press Enter, and what you said goes in as if typed; the answer is read aloud too |
 | `--status` | the board, printed here |
 | `--stop` / `--stop 2` | stops the newest run / run 2: closes its agents, skips what hasn't started |
