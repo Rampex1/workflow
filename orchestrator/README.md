@@ -27,7 +27,7 @@ Anything you type is a message: a goal, a question or a reply. Commands start wi
 
 | At the prompt | Does |
 |---|---|
-| anything in plain words | a cheap model reads it in context (what's running, the last run's reports, your last few exchanges) and answers ("how's the script going?", "yes, looks good"), opens what you asked to see ("open the guide"), starts a video build for the channel in its own tab ("make the next video" runs `orchestrate film`), or turns it into a goal and plans it, side by side with what's running ("yes, add that" becomes the full request) |
+| anything in plain words | a cheap model reads it in context (what's running, the last run's reports, your last few exchanges) and answers ("how's the script going?", "yes, looks good"), opens what you asked to see ("open the guide"), or turns it into a goal and plans it, side by side with what's running ("yes, add that" becomes the full request) |
 | Enter | continues the last run (or finds the next work) |
 | `--help` | lists these commands |
 | `--voice` or `-v` | push-to-talk: speak, press Enter, and what you said goes in as if typed; the answer is read aloud too |
