@@ -819,3 +819,48 @@ def test_reviewer_is_never_weaker_than_the_writer(monkeypatch, tmp_path):
         r = router(tmp_path, *models)
         run = runner._Run(r.quota, tmp_path, tmp_path, False, 60, None, PlainLog(), r, "auto", threading.Event(), {})
         assert run.review(node, done, 0)["reviewer"] == expect
+
+
+def test_two_vendors_try_and_the_check_picks_the_winner(monkeypatch, tmp_path):
+    import subprocess
+    import threading
+    from orchestrator import runner
+    from orchestrator.models import ExecutionResult, Route
+    from orchestrator.ui import PlainLog
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    git = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], cwd=proj, check=True,
+                                    capture_output=True)
+    git("init", "-q"); (proj / "README").write_text("hi\n"); git("add", "."); git("commit", "-qm", "start")
+    (proj / "notes.txt").write_text("uncommitted\n")  # an attempt must see your uncommitted work too
+    seen = []
+    def fake_execute(tid, cli, model, prompt, workdir, **kw):
+        seen.append((cli, (workdir / "notes.txt").read_text()))
+        (workdir / "answer.txt").write_text("42\n" if cli == "claude" else "41\n")
+        return ExecutionResult(tid, cli, model, "success", output=f"{cli} did it")
+    monkeypatch.setattr(runner, "execute", fake_execute)
+    monkeypatch.setattr(runner.tokens, "read", lambda *a: None)
+    r = router(tmp_path, ModelProfile("sol", "codex", "sol", cost=2, skills={"coding": 9}),
+               ModelProfile("opus", "claude", "opus", cost=4, skills={"coding": 9}))
+    run = runner._Run(r.quota, proj, proj / ".orchestrate" / "run", False, 60, None, PlainLog(), r, "auto",
+                      threading.Event(), {})
+    run.run_dir.mkdir(parents=True)
+    run.check = "grep -q 42 answer.txt"
+    node = TaskNode("t", "T", "coding", "high", "p", writes=["answer.txt"])
+    node.routes = [Route("codex", "sol", "sol", "high", 9), Route("claude", "opus", "opus", "high", 8)]
+    assert run.wants_tries(node)
+    res = run.tries(node, "p")
+    assert res.cli == "claude" and (proj / "answer.txt").read_text() == "42\n"  # codex ranked first but failed
+    assert sorted(seen) == [("claude", "uncommitted\n"), ("codex", "uncommitted\n")]
+    assert not list((proj / ".orchestrate" / "run" / "tries").glob("*/answer.txt"))  # copies cleaned up
+    assert "orchestrate" not in subprocess.run(["git", "worktree", "list"], cwd=proj, capture_output=True,
+                                               text=True).stdout.split("\n", 1)[-1]
+    run.check = ""
+    assert not run.wants_tries(node)  # no test command: one attempt as before
+
+
+def test_planner_test_command_must_run_without_a_shell():
+    from orchestrator.planner import plan_check
+    assert plan_check('{"check": "uv run pytest -q"}') == "uv run pytest -q"
+    assert plan_check('{"check": "cd app && npm test"}') == ""
+    assert plan_check('{"tasks": []}') == ""

@@ -77,15 +77,16 @@ class RexPanes:
         self.live: dict[str, list[str]] = {}  # cli -> live block ids in its tab
         self.lock = threading.Lock()
 
-    def open(self, cli: str, label: str, argv: list[str]) -> str:
+    def open(self, cli: str, label: str, argv: list[str], workdir: Path | None = None) -> str:
+        cwd = str(workdir or self.workdir)
         with self.lock:
             blocks = self.live.setdefault(cli, [])
             if blocks:  # stack top to bottom, halving the tallest pane so they stay close to even
                 res = _rex("split", "-b", max(blocks, key=self.rows), "--split", "below", "--label", label,
-                           "--focus=false", "-c", str(self.workdir), "--", *argv)
+                           "--focus=false", "-c", cwd, "--", *argv)
             else:
                 res = _rex("window", "new", f"{self.title} ({TAB_NAMES.get(cli, cli)})", "--focus=false",
-                           "-c", str(self.workdir), "--", *argv)
+                           "-c", cwd, "--", *argv)
             block = res["block_ids"][0]
             blocks.append(block)
             return block
@@ -132,17 +133,18 @@ class RexPanes:
         return records[0] if records else {}
 
     def execute(self, task_id: str, cli: str, model: str, effort: str, prompt: str, read_only: bool,
-                report: Path, timeout_s: float, on_wait=None, over_limit=None) -> ExecutionResult:
+                report: Path, timeout_s: float, on_wait=None, over_limit=None,
+                workdir: Path | None = None) -> ExecutionResult:
         """Run one agent in a pane until it writes its report. on_wait(reason) fires when it starts
         waiting for you, and on_wait(None) when it gets going again. over_limit() returning a reason
         (its tool crossed its stop limit) closes the pane."""
         report.unlink(missing_ok=True)
         note = " Do not change any project files; only read, then write the report." if read_only else ""
         full = prompt + REPORT_INSTRUCTIONS.format(read_only=note, report=report)
-        argv = interactive_command(cli, model, effort, full, self.workdir, self.auto)
+        argv = interactive_command(cli, model, effort, full, workdir or self.workdir, self.auto)
         start = time.monotonic()
         try:
-            block = self.open(cli, task_id, argv)
+            block = self.open(cli, task_id, argv, workdir)
         except (RuntimeError, OSError, ValueError, KeyError, subprocess.TimeoutExpired) as exc:
             return ExecutionResult(task_id, cli, model, "failed", error=str(exc), command=argv)
 

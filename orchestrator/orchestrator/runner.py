@@ -10,12 +10,13 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
-from . import tokens
+from . import tokens, tries
 from .storage import atomic_json
 from .adapters import execute
 from .models import ExecutionResult, Route, TaskNode, TaskPlan
@@ -24,6 +25,7 @@ from .planner import waves
 from .quota import REFRESH_EVERY_S, QuotaStore, is_rate_limit_error
 
 CONTEXT_CHARS = 1500  # per upstream task; the full report stays on disk for agents that need it
+TRIES = 2  # vendors that each attempt a hard task when there's a test command to judge them
 FIX_ROUNDS = 1  # after a failed review: one fix attempt, then a second review
 MAX_FIX_ROUNDS = 3  # --max: keep fixing and re-reviewing up to this many times
 
@@ -133,6 +135,7 @@ class _Run:
         self.quota, self.workdir, self.run_dir = quota, workdir, run_dir
         self.dry_run, self.timeout_s, self.panes, self.ui = dry_run, timeout_s, panes, ui
         self.router, self.review_mode = router, review_mode
+        self.check = ""  # the project's test command: when set, hard tasks get parallel attempts it judges
 
     def over_limit(self, cli: str) -> str | None:
         """Why `cli` must stop now (it crossed its stop limit), checked live at most every REFRESH_EVERY_S."""
@@ -140,8 +143,10 @@ class _Run:
         left, why, _ = self.quota.status(cli)
         return (why or "out of quota") if left <= 0 else None
 
-    def attempt(self, node: TaskNode, routes: list[Route], prompt: str) -> ExecutionResult:
-        """Try routes in order until one succeeds."""
+    def attempt(self, node: TaskNode, routes: list[Route], prompt: str, workdir: Path | None = None,
+                report: Path | None = None) -> ExecutionResult:
+        """Try routes in order until one succeeds, in the project (or `workdir`, a copy of it)."""
+        workdir, report = workdir or self.workdir, report or self.run_dir / f"{node.id}.md"
         errors, used = [], {}
         for r in routes:
             if self.stop.is_set():
@@ -153,15 +158,15 @@ class _Run:
             full = r.prompt_prefix + prompt + tokens.tag_line(tag)
             if self.panes and not self.dry_run:
                 res = self.panes.execute(node.id, r.cli, r.model, r.effort, full, node.read_only,
-                                         self.run_dir / f"{node.id}.md", self.timeout_s,
+                                         report, self.timeout_s,
                                          on_wait=lambda reason, block=None: self.ui.waiting(node.id, reason, block),
-                                         over_limit=lambda: self.over_limit(r.cli))
+                                         over_limit=lambda: self.over_limit(r.cli), workdir=workdir)
             else:
-                res = execute(node.id, r.cli, r.model, full, self.workdir, effort=r.effort,
+                res = execute(node.id, r.cli, r.model, full, workdir, effort=r.effort,
                               read_only=node.read_only, timeout_s=self.timeout_s, dry_run=self.dry_run, stop=self.stop,
                               over_limit=None if self.dry_run else lambda: self.over_limit(r.cli))
                 if res.status == "success":
-                    (self.run_dir / f"{node.id}.md").write_text(res.output)
+                    report.write_text(res.output)
             spent = None if self.dry_run else tokens.read(r.cli, tag, since)
             if spent:
                 used = tokens.add(used, {r.cli: spent})
@@ -186,6 +191,72 @@ class _Run:
                 self.quota.mark_exhausted(r.cli, res.error)
         return ExecutionResult(node.id, "none", "none", "failed", tokens=used,
                                error="\n".join(errors) or "no route available (quota spent or no capable model)")
+
+    def wants_tries(self, node: TaskNode) -> bool:
+        """Hard work that changes files, in a git project with a test command: worth two vendors' attempts."""
+        hard = node.complexity in ("high", "critical") or getattr(self.router, "max_mode", False)
+        return bool(self.check and hard and not node.read_only and not self.dry_run and self.router
+                    and len({r.cli for r in node.routes}) >= TRIES and tries.is_repo(self.workdir))
+
+    def tries(self, node: TaskNode, prompt: str) -> ExecutionResult | None:
+        """The best route of each of TRIES vendors does the task in its own git worktree of the project as it is
+        now; the first, in route order, whose copy passes the check wins, and its changes are applied here.
+        None if it couldn't be set up, or nothing came back (the caller then runs the task normally)."""
+        picks = []
+        for r in node.routes:
+            if r.cli not in {p.cli for p in picks} and self.quota.remaining(r.cli) > 0:
+                picks.append(r)
+        picks = picks[:TRIES]
+        if len(picks) < TRIES:
+            return None
+        try:
+            snap = tries.snapshot(self.workdir)
+        except (OSError, subprocess.CalledProcessError):
+            return None
+        done: dict[str, tuple] = {}
+
+        def one(r: Route) -> None:
+            copy = self.run_dir / "tries" / f"{node.id}-{r.cli}"
+            try:
+                tries.open_copy(self.workdir, snap, copy)
+                res = self.attempt(node, [r], prompt, workdir=copy, report=self.run_dir / f"{node.id}.{r.cli}.md")
+                passed, log = tries.check(self.check, copy, self.timeout_s) if res.status == "success" else (False, "")
+                diff = tries.changes(copy, snap) if res.status == "success" else ""
+                (self.run_dir / f"{node.id}.{r.cli}.diff").write_text(diff)
+                done[r.cli] = (res, passed, log, diff)
+            except (OSError, subprocess.CalledProcessError) as exc:
+                self.ui.note(f"{node.id}: {r.cli}'s attempt couldn't run in its copy ({str(exc)[:120]})")
+            finally:
+                tries.close_copy(self.workdir, copy)
+
+        self.ui.note(f"{node.id}: {' and '.join(r.model_id for r in picks)} each try it; `{self.check}` picks")
+        threads = [threading.Thread(target=one, args=(r,), daemon=True) for r in picks]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        ok = [r.cli for r in picks if r.cli in done and done[r.cli][0].status == "success"]
+        if not ok:
+            return next((done[r.cli][0] for r in picks if r.cli in done), None)
+        winner = next((c for c in ok if done[c][1]), ok[0])
+        res, passed, log, diff = done[winner]
+        for c in ok:
+            if c != winner and passed and not done[c][1] and self.router:  # it failed where the winner passed
+                self.router.outcomes.record(done[c][0].model_id, node.skill, "issues left")
+        try:
+            tries.apply(self.workdir, diff)
+        except subprocess.CalledProcessError as exc:
+            self.ui.note(f"{node.id}: couldn't apply {winner}'s changes ({exc.stderr.strip()[:120]}); running it here")
+            return None
+        for c, (other, *_ ) in done.items():
+            if c != winner:
+                res.tokens = tokens.add(res.tokens, other.tokens)
+        (self.run_dir / f"{node.id}.md").write_text(res.output)
+        verdict = "passed the check" if passed else f"(neither passed `{self.check}`: {log.splitlines()[-1][:100] if log else ''})"
+        self.ui.note(f"{node.id}: using {winner}'s attempt {verdict}")
+        if not passed:
+            res.output += f"\n\nThe project's check `{self.check}` still fails:\n{log[-1500:]}"
+        return res
 
     def wants_review(self, node: TaskNode, res: ExecutionResult) -> bool:
         if self.router is None or self.dry_run or res.status != "success" or node.read_only:
@@ -250,7 +321,8 @@ class _Run:
         if not self.dry_run:
             self.quota.refresh_live(REFRESH_EVERY_S)  # a tool may have crossed its stop limit since the run began
         prompt = node.prompt + _files_note(node) + FAIL_NOTE + _context(node, results, self.run_dir, self.external)
-        res = self.attempt(node, node.routes, prompt)
+        res = self.tries(node, prompt) if self.wants_tries(node) else None
+        res = res or self.attempt(node, node.routes, prompt)
         if not self.wants_review(node, res):
             return res
         rounds = MAX_FIX_ROUNDS if getattr(self.router, "max_mode", False) else FIX_ROUNDS
@@ -314,6 +386,7 @@ def run_plan(plan: TaskPlan, quota: QuotaStore, workdir: Path, run_dir: Path, *,
     run = _Run(quota, workdir, run_dir, dry_run, timeout_s,
                RexPanes(plan.name, workdir, auto) if use_panes else None, ui, router, review_mode, stop,
                external if external is not None else {})
+    run.check = plan.check
     results: dict[str, ExecutionResult] = dict(restored or {})
     pending = {t.id: t for t in plan.tasks if t.id not in results}
     for res in results.values():

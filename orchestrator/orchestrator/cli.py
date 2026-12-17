@@ -452,6 +452,7 @@ def _job(job: dict, goal: str, plan_file, a, workdir: Path, board: Board, claims
         _use_mode(router, a)
         with _heartbeat(f"{n} · ") as step:
             plan = build_plan(goal, router, workdir, plan_file, a.planner, context, progress=step, max_mode=a.max)
+        plan.check = getattr(a, "check", None) or plan.check
         for t in plan.tasks:
             bad = [d for d in t.depends_on if "/" in d and not _known(d, board)]
             if bad:
@@ -781,6 +782,7 @@ def _batch(goal, a, router, workdir, previous, continuation):
         with console.status(f"[grey62]Planning with the best-value model for {a.planner}-difficulty planning…[/]", spinner="dots"):
             _use_mode(router, a)
             plan = build_plan(goal, router, workdir, a.plan_file, a.planner, context, max_mode=a.max)
+            plan.check = getattr(a, "check", None) or plan.check
             if any("/" in d for t in plan.tasks for d in t.depends_on):
                 raise ValueError("cross-run dependencies require a live session")
     except (RuntimeError, ValueError, OSError) as exc:

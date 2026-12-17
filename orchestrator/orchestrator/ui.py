@@ -15,6 +15,7 @@ from pathlib import Path
 from rich.console import Console, Group
 from rich.live import Live
 from rich.markdown import Markdown
+from rich.markup import escape
 from rich.panel import Panel
 from rich.progress_bar import ProgressBar
 from rich.spinner import Spinner
@@ -119,7 +120,8 @@ def show_plan(plan: TaskPlan) -> None:
                   who(r.cli, r.model, r.effort) if r else Text("no model available", style="red"),
                   Text(", ".join(num.get(d, d) for d in task.depends_on), style="grey50"))  # "1/rules": another run's
     console.print(Panel(t, title=f"[bold]{plan.name}[/]", title_align="left", border_style="grey35",
-                        subtitle=f"[grey50]{len(plan.tasks)} tasks · planned by {plan.planner.split('/')[-1] if plan.planner.startswith('file:') else plan.planner}[/]",
+                        subtitle=f"[grey50]{len(plan.tasks)} tasks · planned by {plan.planner.split('/')[-1] if plan.planner.startswith('file:') else plan.planner}"
+                                 + (f" · tests: {escape(plan.check)}" if plan.check else "") + "[/]",
                         subtitle_align="right", padding=(0, 1)))
 
 
