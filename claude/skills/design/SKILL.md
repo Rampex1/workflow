@@ -76,14 +76,16 @@ Don't stop for the user. Append each decision to `research/decisions.md`: the op
 
 ## 5. Write the doc
 
-Write it to `research/design/<slug>.md`, citing the `research/findings/` files it draws on. Sections:
+Write it to `research/design/<slug>.md`, citing the `research/findings/` files it draws on.
+
+**The doc is the design, not the record of how you got there.** Everything you researched, both sketches, prototype results, every option you weighed and every review round stays in `research/` (findings, `decisions.md`). The doc states what will be built and why, the way a real design doc does: as short as the project allows, readable by the mentor in about 20 minutes, usually 3–8 pages (roughly 1,500–4,000 words) plus diagrams. No process narrative ("we researched…", "the sketches disagreed…"), no repeated findings: a decision gets its choice and a one-line reason with a link to its entry in `decisions.md`. Sections:
 
 1. **Context and problem:** why this project exists.
 2. **Goals and non-goals.**
 3. **Requirements:** the numbered list from step 1.
 4. **Current state:** the relevant existing system, with `path:line` citations.
 5. **Proposed design:** components, data model, APIs or interfaces, the main flows, error handling, security and observability. Draw the diagrams with the `archify` skill (architecture for components, sequence or workflow for the main flows, ERD for the data model; code-backed where they show existing code). Save each as `research/design/<slug>-diagrams/<name>.html`. Then export a PNG so the doc shows it anywhere (GitHub, a wiki): run `node ~/.claude/skills/archify/bin/archify.mjs visual-check <name>.html --summary --out-dir <tmp>`, copy its `2048x1320.light.png` capture to `<name>.png` beside the HTML, and delete `<tmp>`. In the doc, embed each PNG with a link to its interactive version: `![<caption>](<slug>-diagrams/<name>.png)` then `[Interactive version](<slug>-diagrams/<name>.html)`. If `archify` isn't installed or the export fails, use Mermaid in the doc instead.
-6. **Alternatives considered,** and why each lost.
+6. **Alternatives considered:** a sentence or two each on why it lost, linking to `decisions.md` for the full comparison.
 7. **Risks and mitigations.**
 8. **Testing and rollout:** how each part will be verified, and how it ships safely.
 9. **Milestones:** small, ordered, each one implementable in a single `/feature` run, with its requirements and a "done means" written as concrete test cases: for each, the setup, the action and the exact expected result (status codes, values, files, messages), including at least one failure case, so `/feature` can turn them straight into tests.
