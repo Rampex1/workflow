@@ -905,3 +905,40 @@ def test_effort_switches_mode_like_claude_code(monkeypatch):
     assert "Effort: normal" in cli._effort("/effort", a, ran.append) and not ran
     assert cli._effort("/effort max", a, ran.append) == "Effort: max, for runs you start from now on."
     assert ran == ["--max"] and cli.SKILL_CALL.match("/effort max").group(1) == "effort"
+
+
+def test_each_orchestrator_has_its_own_topic(monkeypatch, tmp_path):
+    import urllib.error
+    from orchestrator import phone
+    for name, val in [("D", tmp_path), ("ORCH", tmp_path / "orch"), ("ROUTES", tmp_path / "routes"),
+                      ("TOPICS", tmp_path / "topics.json")]:
+        monkeypatch.setattr(phone, name, val)
+    monkeypatch.setattr(phone, "config", lambda: {"TELEGRAM_CHAT_ID": "7", "TELEGRAM_TOKEN": "x"})
+    monkeypatch.setattr(phone, "where", lambda block="": "📍 here")
+    calls, gone = [], set()
+
+    def api(method, **p):
+        calls.append((method, p))
+        if method == "createForumTopic":
+            return {"result": {"message_thread_id": 40 + len([c for c in calls if c[0] == method])}}
+        if p.get("message_thread_id") in gone:
+            raise urllib.error.HTTPError("u", 400, "message thread not found", {}, None)
+        return {"result": {"message_id": len(calls)}}
+    monkeypatch.setattr(phone, "api", api)
+    proj = tmp_path / "faceless-yt"
+    inbox = phone.register(proj)
+    phone.send("planning"); phone.send("done")
+    made = [p for m, p in calls if m == "createForumTopic"]
+    assert made == [{"chat_id": "7", "name": "faceless-yt"}]  # made once, named after the folder
+    assert [p.get("message_thread_id") for m, p in calls if m == "sendMessage"] == [41, 41]
+    gone.add(41); phone.send("again")  # you deleted the topic: it's made again
+    assert calls[-1][1]["message_thread_id"] == 42 and phone._topics() == {str(proj): 42}
+
+    calls.clear()  # you write in that topic: it goes to that project's orchestrator, answered in the topic
+    phone.handle({"message": {"chat": {"id": 7}, "message_id": 5, "text": "make it shorter",
+                              "is_topic_message": True, "message_thread_id": 42}}, "7")
+    assert phone.take(inbox) == ["make it shorter"] and calls[-1][0] == "setMessageReaction"
+    phone.handle({"message": {"chat": {"id": 7}, "message_id": 6, "text": "/new nowhere hi"}}, "7")
+    assert "no project folder named nowhere" in calls[-1][1]["text"] and "message_thread_id" not in calls[-1][1]
+    phone.WORKDIR = None
+    phone.unregister()

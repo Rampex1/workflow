@@ -3,8 +3,11 @@
 - A reply to one of its messages goes back where that message came from: a Claude Code session
   (/notify on), an agent pane that's waiting for you (typed in, then Enter), or an orchestrator's
   front desk.
-- A new message (not a reply) goes to the front desk of the orchestrator you used last, and starts one in
-  a new Rex session, in the project you used last, if none is running.
+- Each orchestrator posts in its own topic of the bot chat, named after its project folder. A new message in
+  a topic goes to that project's orchestrator, and starts one there if none is running.
+- The main chat keeps the rest: Claude Code sessions (/notify), the bridge's own notices, and new messages
+  outside a topic, which go to the orchestrator you used last (started in the project you used last if none is
+  running). `/new FOLDER [message]` there starts an orchestrator in another project.
 - Voice notes are transcribed on this Mac (whisper.cpp, as for push-to-talk) and handled like text; the bot
   answers with what it heard.
 Only messages from your own chat (TELEGRAM_CHAT_ID) count: what you send runs with the agents' access."""
@@ -19,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -26,6 +30,7 @@ from pathlib import Path
 D = Path.home() / ".claude" / "notify-phone.d"  # shared with the Stop hook (claude/hooks/notify-phone.sh)
 ROUTES = D / "routes"  # <message id> -> "session <id>" | "pane <block>" | "orch <pid>"
 ORCH = D / "orch"  # <pid>: a running orchestrator's project folder; <pid>.in/: messages for it; last: last folder
+TOPICS = D / "topics.json"  # project folder -> its topic in the bot chat (message_thread_id)
 PIDFILE = D / "bridge.pid"
 TELEGRAM_ENV = Path.home() / ".claude" / "telegram.env"
 START_WAIT_S = 40  # for an orchestrator started from the phone to come up
@@ -71,15 +76,46 @@ def where(block: str = "") -> str:
     return f"📍 {place} · {folder}" if place else f"📍 {folder}"
 
 
+def _topics() -> dict:
+    try:
+        return json.loads(TOPICS.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def topic(workdir: Path, fresh: bool = False) -> int | None:
+    """The project's own topic in the bot chat, named after its folder and made on first use (fresh: make it
+    again, as after you deleted it). None if the bot's topic mode is off: messages then go to the main chat."""
+    known = _topics()
+    if str(workdir) in known and not fresh:
+        return known[str(workdir)]
+    try:
+        tid = api("createForumTopic", chat_id=config()["TELEGRAM_CHAT_ID"],
+                  name=workdir.name[:128])["result"]["message_thread_id"]
+    except (OSError, KeyError, ValueError):
+        return None
+    D.mkdir(parents=True, exist_ok=True)
+    TOPICS.write_text(json.dumps({**_topics(), str(workdir): tid}, indent=1))
+    return tid
+
+
 def send(text: str, route: str = "", block: str = "", buttons=()) -> int | None:
     """Message your phone, headed with where it comes from (block: the pane it's about, default this one);
     a reply to it goes to `route`, and so does a tapped button's text (buttons: (label, text) pairs).
-    Returns the message id, None if not set up."""
+    An orchestrator's messages go to its project's topic. Returns the message id, None if not set up."""
     try:
         text = f"{where(block)}\n{text}"
         extra = {"reply_markup": {"inline_keyboard": [[{"text": label, "callback_data": data[:64]}]
                                                       for label, data in buttons]}} if buttons else {}
-        msg = api("sendMessage", chat_id=config()["TELEGRAM_CHAT_ID"], text=text[:4000], **extra)["result"]["message_id"]
+        post = lambda thread: api("sendMessage", chat_id=config()["TELEGRAM_CHAT_ID"], text=text[:4000], **extra,
+                                  **({"message_thread_id": thread} if thread else {}))["result"]["message_id"]
+        thread = topic(WORKDIR) if WORKDIR else None
+        try:
+            msg = post(thread)
+        except urllib.error.HTTPError:
+            if not thread:
+                raise
+            msg = post(topic(WORKDIR, fresh=True))  # its topic was deleted: make it again
     except (OSError, KeyError, ValueError):
         return None
     if route:
@@ -135,14 +171,15 @@ def _put(pid: str, text: str) -> None:
     tmp.rename(tmp.with_suffix(".txt"))  # whole messages only
 
 
-def _orchestrators() -> list[str]:
-    """Live orchestrators, newest first."""
+def _orchestrators(folder: str = "") -> list[str]:
+    """Live orchestrators (in `folder`, if given), newest first."""
     pids = [f for f in ORCH.glob("[0-9]*") if f.is_file()] if ORCH.exists() else []
     live = []
     for f in sorted(pids, key=lambda f: f.stat().st_mtime, reverse=True):
         try:
             os.kill(int(f.name), 0)
-            live.append(f.name)
+            if not folder or Path(f.read_text().strip()) == Path(folder):
+                live.append(f.name)
         except OSError:
             f.unlink(missing_ok=True)
     return live
@@ -169,8 +206,9 @@ def hear(msg: dict) -> str:
         return voice.transcribe(wav)
 
 
-def deliver(route: str, text: str, button: bool = False) -> str:
-    """Send text where route points. Returns what to tell the phone ('' = just 👍), raises if it can't."""
+def deliver(route: str, text: str, button: bool = False, folder: str = "") -> str:
+    """Send text where route points (a new message: to `folder`'s orchestrator, a topic's project, if given).
+    Returns what to tell the phone ('' = just 👍), raises if it can't."""
     kind, _, target = route.partition(" ")
     if kind == "session":  # "session <id> [<pane>]": a Claude Code session (/notify on)
         sid, _, block = target.partition(" ")
@@ -195,24 +233,37 @@ def deliver(route: str, text: str, button: bool = False) -> str:
             return deliver("new", text)  # that orchestrator has exited: hand it to the current front desk
         _put(target, text)
         return ""
-    # a new message: the newest orchestrator's front desk, or start one
-    live = _orchestrators()
-    if live:
+    # a new message: that project's (or else the newest) orchestrator's front desk, or start one
+    if (live := _orchestrators(folder)):
         _put(live[0], text)
         return ""
     last = ORCH / "last"
-    if not last.exists():
+    if not folder and not last.exists():
         raise RuntimeError("no orchestrator has run on this Mac yet: start `orchestrate` in a project once")
-    workdir = last.read_text().strip()
-    subprocess.run(["rex", "new", "phone", "-c", workdir, "--", shutil.which("orchestrate") or "orchestrate"],
+    workdir = folder or last.read_text().strip()
+    name = Path(workdir).name
+    subprocess.run(["rex", "new", name, "-c", workdir, "--", shutil.which("orchestrate") or "orchestrate"],
                    check=True, capture_output=True, timeout=30)
     end = time.monotonic() + START_WAIT_S
     while time.monotonic() < end:
-        if (live := _orchestrators()):
+        if (live := _orchestrators(workdir)):
             _put(live[0], text)
-            return f"Started orchestrate in {Path(workdir).name} (Rex session \"phone\")."
+            return f"Started orchestrate in {name} (Rex session \"{name}\"): it answers in its topic."
         time.sleep(1)
-    raise RuntimeError(f"started orchestrate in {workdir} but it didn't come up; check the Rex session \"phone\"")
+    raise RuntimeError(f"started orchestrate in {workdir} but it didn't come up; check the Rex session \"{name}\"")
+
+
+def project(name: str) -> str:
+    """A project folder by its name: one an orchestrator has run in, or a folder beside the last one."""
+    known = [*_topics(), *(f.read_text().strip() for f in ORCH.glob("*") if f.is_file())] if ORCH.exists() else [*_topics()]
+    for path in known:
+        if Path(path).name.lower() == name.lower():
+            return path
+    last = ORCH / "last"
+    near = Path(last.read_text().strip()).parent / name if last.exists() else None
+    if near and near.is_dir():
+        return str(near)
+    raise RuntimeError(f"no project folder named {name}")
 
 
 def handle(update: dict, chat: str) -> None:
@@ -228,25 +279,35 @@ def handle(update: dict, chat: str) -> None:
             try:
                 deliver(route, "continue" if data == "go" else data, button=data == "go")
             except Exception as exc:
-                api("sendMessage", chat_id=chat, text=f"⚠ Didn't get through: {exc}"[:4000])
+                api("sendMessage", chat_id=chat, text=f"⚠ Didn't get through: {exc}"[:4000], **_in_topic(msg))
         return
     msg = update.get("message") or {}
     if str(msg.get("chat", {}).get("id")) != chat:
         return  # only your own chat: a message becomes a prompt with the agents' access
+    here = _in_topic(msg)  # the bridge answers in the topic you wrote in
     try:
         text = hear(msg).strip()
         if not text:
             return
         if not msg.get("text"):
-            api("sendMessage", chat_id=chat, text=f"🎙 {text}", reply_to_message_id=msg["message_id"])
+            api("sendMessage", chat_id=chat, text=f"🎙 {text}", reply_to_message_id=msg["message_id"], **here)
         replied = (msg.get("reply_to_message") or {}).get("message_id")
-        note = deliver(_route(replied) or "new", text)
+        folder = next((f for f, t in _topics().items() if here and t == here["message_thread_id"]), "")
+        if not here and (m := re.fullmatch(r"/new\s+(\S+)\s*(.*)", text, re.S)):
+            note = deliver("new", m[2] or "What's next here?", folder=project(m[1]))
+        else:
+            note = deliver(_route(replied) or "new", text, folder=folder)
         api("setMessageReaction", chat_id=chat, message_id=msg["message_id"],
             reaction=[{"type": "emoji", "emoji": "👍"}])
         if note:
-            api("sendMessage", chat_id=chat, text=note)
+            api("sendMessage", chat_id=chat, text=note, **here)
     except Exception as exc:  # keep listening whatever one message does
-        api("sendMessage", chat_id=chat, text=f"⚠ Didn't get through: {exc}"[:4000])
+        api("sendMessage", chat_id=chat, text=f"⚠ Didn't get through: {exc}"[:4000], **here)
+
+
+def _in_topic(msg: dict) -> dict:
+    """{message_thread_id: …} for a message in a topic of the bot chat, else {} (the main chat)."""
+    return {"message_thread_id": msg["message_thread_id"]} if msg.get("is_topic_message") else {}
 
 
 def _route(message_id) -> str:
@@ -302,6 +363,10 @@ def install() -> int:
   <key>StandardErrorPath</key><string>{log}</string>
 </dict></plist>
 """)
+    try:  # one topic per project in the bot chat
+        api("setMySettings", has_topics_enabled=True)
+    except (OSError, KeyError, ValueError) as exc:
+        print(f"Couldn't turn on topics in the bot chat ({exc}): messages stay in the main chat.")
     uid = os.getuid()
     subprocess.run(["launchctl", "bootout", f"gui/{uid}/{LABEL}"], capture_output=True)
     subprocess.run(["launchctl", "bootstrap", f"gui/{uid}", str(plist)], check=True)
