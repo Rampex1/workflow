@@ -2,15 +2,17 @@
 
 My terminal setup: Rex (desktop app) → Neovim (LazyVim), all on Catppuccin Mocha. Ghostty is the plain terminal. Herdr and tmux configs are kept for reference; neither auto-starts.
 
+**Archived:** the Rex, Herdr and tmux setups now live in `archive/`, since the Workspace app replaced them. Paths below that start with `rex/`, `herdr/` or `tmux/` are under `archive/`.
+
 Migrating to a new machine or tool? Give [`SETUP-PROMPT.md`](SETUP-PROMPT.md) to an AI assistant: it describes the whole setup and the reasons behind it.
 
 | Folder       | Goes to                  |
 | ------------ | ------------------------ |
-| `rex/`       | `~/.config/rex/` (`init.lua`; `settings.sh` is run, not copied) |
-| `herdr/`     | `~/.config/herdr-app/` (legacy) |
+| `archive/rex/`   | `~/.config/rex/` (`init.lua`; `settings.sh` is run, not copied) |
+| `archive/herdr/` | `~/.config/herdr-app/` (legacy) |
 | `nvim/`      | `~/.config/nvim/`        |
 | `ghostty/`   | `~/.config/ghostty/`     |
-| `tmux/`      | `~/.config/tmux/` (legacy) |
+| `archive/tmux/`  | `~/.config/tmux/` (legacy) |
 | `nightsky/`  | `~/.local/bin/nightsky` (symlink), plus a Claude Code Stop hook |
 
 ## Install

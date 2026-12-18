@@ -1,6 +1,6 @@
 # Terminal setup: instructions for an AI assistant
 
-You are setting up my terminal environment on a new machine, or moving it to a new tool. Read this whole file first. It states what I want and why, so you can rebuild it on whatever tools are current without asking me. The config files next to this file (`rex/`, `nvim/`, `ghostty/`) are the last working implementation; `herdr/` and `tmux/` are the ones before it. Use them directly where the tools are the same, and treat them as a reference where they aren't.
+You are setting up my terminal environment on a new machine, or moving it to a new tool. Read this whole file first. It states what I want and why, so you can rebuild it on whatever tools are current without asking me. The config files next to this file (`nvim/`, `ghostty/`, and `archive/rex/`) are the last working implementation; `archive/herdr/` and `archive/tmux/` are the ones before it. Use them directly where the tools are the same, and treat them as a reference where they aren't.
 
 Work on your own: read my existing configs, make the changes, test what you can, and tell me what you couldn't test. Only ask me when a choice genuinely conflicts with something below.
 
@@ -37,7 +37,7 @@ These move left, down, up and right. The same key works across these levels, in 
 
 Rex's sidebar can't take keyboard focus (as of Rex 0.1.0-preview), so levels 4 and 5 only exist in Herdr. In Rex, use the pickers (`Ctrl-s s`, `Ctrl-s w`) and `Cmd-.` (Activity) instead.
 
-Rex also has no way to stack a Spaces panel over an Agents panel: it has no panel or mod system. The closest match, set by `rex/settings.sh`, is the sidebar on the left listing sessions and their tabs, with agent status shown on each tab, and `Cmd-.` swapping the list for Activity grouped by session.
+Rex also has no way to stack a Spaces panel over an Agents panel: it has no panel or mod system. The closest match, set by `archive/rex/settings.sh`, is the sidebar on the left listing sessions and their tabs, with agent status shown on each tab, and `Cmd-.` swapping the list for Activity grouped by session.
 
 How it works:
 - The workspace manager checks what's running in the focused pane. If it matches vim, nvim or fzf (vim-tmux-navigator's pattern, `(view|l?n?vim?x?|fzf)(diff)?`), the key goes to the program. Otherwise it moves panes.
@@ -95,7 +95,7 @@ In Herdr, keep the Herdr app's own shortcuts: Cmd-T new tab, Cmd-W close tab, Cm
 - **Font:** JetBrains Mono, size 18, ligatures off.
 - **Background:** blurred, about 90% opaque. In Herdr this needs a cloned layout (`layouts/ghostty.json`) with `"window_blur": true` and `background`, `canvas` and `chrome` colours ending in alpha `e6`.
 - **Option key works as Alt:** Ghostty `macos-option-as-alt = true`, Herdr `"option_as_alt": "on"`, Rex Option key "sends Alt".
-- **Rex:** these live in the app, not a file, so `rex/settings.sh` sets them with `rex do client.setting.…`. Rex has no opacity number; the Glass interface style with glass panes is its blurred see-through look, and it needs macOS 26 (on macOS 15 the script skips it and the background stays solid). Font is `JetBrainsMono Nerd Font Mono` (what's installed). Rex doesn't ship Catppuccin, so `rex/Catppuccin Mocha Official` (Ghostty theme format, official palette with a `#585b70` selection) is imported. Don't use Ghostty's bundled copy: its selection is rosewater and its bright colours are lightened. "Tint with theme" must be on, or the sidebar and window frame stay neutral grey. Fade inactive panes by text only; fading the surface turns them grey.
+- **Rex:** these live in the app, not a file, so `archive/rex/settings.sh` sets them with `rex do client.setting.…`. Rex has no opacity number; the Glass interface style with glass panes is its blurred see-through look, and it needs macOS 26 (on macOS 15 the script skips it and the background stays solid). Font is `JetBrainsMono Nerd Font Mono` (what's installed). Rex doesn't ship Catppuccin, so `archive/rex/Catppuccin Mocha Official` (Ghostty theme format, official palette with a `#585b70` selection) is imported. Don't use Ghostty's bundled copy: its selection is rosewater and its bright colours are lightened. "Tint with theme" must be on, or the sidebar and window frame stay neutral grey. Fade inactive panes by text only; fading the surface turns them grey.
 
 ## Neovim
 
@@ -107,7 +107,7 @@ In Herdr, keep the Herdr app's own shortcuts: Cmd-T new tab, Cmd-W close tab, Cm
 
 ## Rex implementation notes
 
-Everything lives in `~/.config/rex/init.lua`, which is `config/rex/init.lua` in this repo, plus the app settings in `config/rex/settings.sh`.
+Everything lives in `~/.config/rex/init.lua`, which is `config/archive/rex/init.lua` in this repo, plus the app settings in `config/archive/rex/settings.sh`.
 
 - **Ctrl-h/j/k/l** are Lua function bindings. Each calls the terminal block's `process` method, checks the foreground program's name against the vim pattern, and returns `false` (Rex then sends the key to the program) or calls `rex.session.focus_direction`.
 - **Ctrl-s prefix** keys are key sequences (`ctrl+s>c`). Shifted symbols are written unshifted: `"` is `shift+'`, `%` is `shift+5`, `&` is `shift+7`, `$` is `shift+4`, `(`/`)` are `shift+9`/`shift+0`.
@@ -115,11 +115,11 @@ Everything lives in `~/.config/rex/init.lua`, which is `config/rex/init.lua` in 
 - **Reloading:** Rex doesn't watch the file. Run `rex config reload` (or `Ctrl-s r`). `rex config check FILE` validates a draft; `rex keymap` lists what loaded.
 - **App settings** need Remote Control on (Settings → General). That's my call; tell me rather than turning it on.
 - **Checking work:** `rex -C <client> actions` lists action names and arguments; `rex do <action>` runs one; `rex send-key -b BLOCK ctrl+l` sends a key straight to a program (it skips Rex's own bindings, so it tests nvim's mapping, not `init.lua`'s).
-- **Updating the repo:** copy `~/.config/rex/init.lua` back to `config/rex/`.
+- **Updating the repo:** copy `~/.config/rex/init.lua` back to `config/archive/rex/`.
 
 ## Herdr implementation notes (legacy)
 
-Everything lives in `~/.config/herdr-app/`, which is `config/herdr/` in this repo.
+Everything lives in `~/.config/herdr-app/`, which is `config/archive/herdr/` in this repo.
 
 - **`settings.json`:** theme, font, size, `option_as_alt`.
 - **`keys.json`:**
