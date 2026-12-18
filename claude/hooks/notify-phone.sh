@@ -3,7 +3,8 @@
 # with a Continue button (when Claude paused with more to do). Tapping it, or replying to the
 # message in Telegram, wakes this session with "continue" or your reply as the prompt (exit 2 = rewake).
 # Credentials live in ~/.claude/telegram.env (TELEGRAM_TOKEN, TELEGRAM_CHAT_ID). Needs jq.
-# Per session, off by default: `/notify on [name]` creates ~/.claude/notify-phone.d/<session id>, holding the title.
+# Per session, off by default: the bell on a Workspace app session creates ~/.claude/notify-phone.d/ws-<key>, holding
+# the title; the app gives that session WORKSPACE_SESSION=<key>. (A file named after the Claude session id also counts.)
 # ponytail: flag files of ended sessions are never cleaned up; they're tiny, delete the folder anytime.
 # ponytail: without the listener, a tap or reply is only seen while its own session polls (up to 1h after stop).
 # With the listener (`orchestrate phone`, orchestrator/orchestrator/phone.py) running, it alone reads the bot:
@@ -12,7 +13,8 @@
 in=$(cat)
 sid=$(printf '%s' "$in" | jq -r '.session_id // empty')
 d="$HOME/.claude/notify-phone.d"
-[ -n "$sid" ] && [ -f "$d/$sid" ] || exit 0
+flag="$d/$sid"
+[ -n "$sid" ] && [ -f "$flag" ] || { flag="$d/ws-$WORKSPACE_SESSION"; [ -n "$WORKSPACE_SESSION" ] && [ -f "$flag" ]; } || exit 0
 . "$HOME/.claude/telegram.env" 2>/dev/null || exit 0
 bridge=false
 [ -f "$d/bridge.pid" ] && kill -0 "$(cat "$d/bridge.pid")" 2>/dev/null && bridge=true
@@ -35,7 +37,7 @@ where() {
 if [ "$(printf '%s' "$in" | jq -r .hook_event_name)" = Notification ]; then
   [ "$bridge" = true ] && [ -n "$REX_BLOCK" ] || exit 0
   printf '%s' "$in" | jq -r '.message // ""' | grep -qi permission || exit 0
-  title=$(cat "$d/$sid"); [ -n "$title" ] || title=$(basename "${CLAUDE_PROJECT_DIR:-$PWD}")
+  title=$(cat "$flag"); [ -n "$title" ] || title=$(basename "${CLAUDE_PROJECT_DIR:-$PWD}")
   sleep 1  # let the prompt draw
   screen=$(rex capture -b "$REX_BLOCK" --trim 2>/dev/null | tail -n 14)
   msg=$(curl -s -m 10 "https://api.telegram.org/bot$TELEGRAM_TOKEN/sendMessage" --data-urlencode "chat_id=$TELEGRAM_CHAT_ID" \
@@ -67,11 +69,11 @@ echo $$ > "$d/$sid.pid"
 
 # HTML escaping for Telegram's parse_mode=HTML.
 esc() { sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
-title=$(cat "$d/$sid")  # from `/notify on <name>`
+title=$(cat "$flag")  # from the bell: "<Project> · <session>"
 [ -n "$title" ] || title=$(basename "${CLAUDE_PROJECT_DIR:-$PWD}")
 title=$(printf '%s' "$title" | esc)
 here=$(where | esc)
-# /notify on asks Claude to end a reply with "⏭ more to do" when work remains.
+# A reply ending in "⏭ more to do" means Claude paused with work left.
 paused=$(printf '%s' "$in" | jq -r '.last_assistant_message // "" | test("⏭ more to do\\s*$")')
 # Excerpt: marker dropped, last ~400 chars starting at a line (or word) boundary.
 excerpt=$(printf '%s' "$in" | jq -r '.last_assistant_message // ""
@@ -88,11 +90,12 @@ if [ "$paused" = true ]; then
 
 $excerpt" --data-urlencode 'reply_markup={"inline_keyboard":[[{"text":"▶ Continue","callback_data":"go"}]]}' \
     | jq -r '.result.message_id // empty')
-else
+else  # Continue on every message: nothing asks Claude for the marker now that the bell replaced /notify
   msg=$(send "$here
 ✅ <b>$title</b>
 
-$excerpt" | jq -r '.result.message_id // empty')
+$excerpt" --data-urlencode 'reply_markup={"inline_keyboard":[[{"text":"▶ Continue","callback_data":"go"}]]}' \
+    | jq -r '.result.message_id // empty')
 fi
 [ -n "$msg" ] || { rm -f "$d/$sid.pid"; exit 0; }
 

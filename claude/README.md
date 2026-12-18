@@ -15,7 +15,7 @@ Start a new Claude Code session to pick them up. Rerun only when you add a new s
 
 ### Share skills with Codex and Antigravity
 
-Both read `~/.agents/skills/<name>/SKILL.md`, and follow folder symlinks. `notify` stays Claude-only: it switches a Claude Code hook.
+Both read `~/.agents/skills/<name>/SKILL.md`, and follow folder symlinks.
 
 ```sh
 # from this folder
@@ -28,9 +28,9 @@ Check with `/skills` in Antigravity or `$` in Codex. A skill whose frontmatter i
 
 ## Phone notifications
 
-Per session and off by default. When on, a Telegram bot messages you "Claude finished: <project>" plus the tail of Claude's last message each time Claude finishes a task. While notifications are on, Claude ends a reply with `⏭ more to do` when work is left; then the message starts with ⏸ and has a **Continue** button: tap it (within an hour) and that session picks up again as if you'd typed "continue". The paused message also shows your plan usage (`Session 23% (resets 17:00) · Week 41%`) so you can decide whether to spend more. Otherwise it starts with ✅, with no button. To give a session any other prompt, reply to its message in Telegram (swipe left on it, type, send); the session picks up your reply as its next prompt and 👍 marks it received. Works on both kinds of message within an hour; only replies from your own chat count. In a long session, if Claude seems to have forgotten the marker, run `/notify on` again. Needs `jq`.
+Per session and off by default: click the bell on a Claude session in the Workspace app (it replaced `/notify`). When on, a Telegram bot messages you, titled with the project and session ("Workspace · Claude 2"), plus the tail of Claude's last message each time Claude finishes a task. Every message has a **Continue** button: tap it (within an hour) and that session picks up again as if you'd typed "continue". A reply that ends in `⏭ more to do` is marked ⏸ and also shows your plan usage (`Session 23% (resets 17:00) · Week 41%`); otherwise it starts with ✅. To give a session any other prompt, reply to its message in Telegram (swipe left on it, type, send); the session picks up your reply as its next prompt and 👍 marks it received. Works on both kinds of message within an hour; only replies from your own chat count. Needs `jq`.
 
-One-time setup: install the `/notify` skill (the Install loop above), symlink the hook and add it to `~/.claude/settings.json`:
+One-time setup: symlink the hook and add it to `~/.claude/settings.json`:
 
 ```sh
 mkdir -p ~/.claude/hooks && ln -sf "$PWD/hooks/notify-phone.sh" ~/.claude/hooks/
@@ -54,7 +54,7 @@ Turn it on:
 printf 'TELEGRAM_TOKEN=%s\nTELEGRAM_CHAT_ID=%s\n' '<TOKEN>' '<CHAT_ID>' > ~/.claude/telegram.env && chmod 600 ~/.claude/telegram.env
 ```
 
-Then, in any session, type `/notify on`, `/notify on <name>` (titles that session's messages, e.g. `/notify on auth refactor`, so you can tell sessions apart; default is the project folder name) or `/notify off`. It applies to that session only; new sessions start off.
+Then click the bell on any Claude session in the Workspace app; click it again to turn it off. The bell writes `~/.claude/notify-phone.d/ws-<key>` (holding the title) and the app gives that session `WORKSPACE_SESSION=<key>`, which is how the hook finds it. New sessions start off, and closing a session turns its bell off.
 
 With the orchestrator's phone listener running (`orchestrate phone --install`, see [orchestrator](../orchestrator/README.md)), replies work past the hour too (typed into the session's Rex pane), and a session waiting on a permission prompt messages you with the prompt: reply with the option's number. That needs the hook on `Notification` as well:
 
