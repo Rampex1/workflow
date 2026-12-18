@@ -1,0 +1,902 @@
+#!/usr/bin/env python3
+"""nightsky: an idle-tab screensaver with the time. Three scenes:
+
+  1  lake     a moonlit lake under the Milky Way; the moon shows tonight's real phase
+  2  aurora   northern lights over a snowy pine forest
+  3  seattle  the city across Elliott Bay: the Space Needle, Mount Rainier, a ferry, and the
+              Stripe office with its wordmark lit on the roof; windows go dark as the night wears on
+
+`nightsky` picks one at random; `nightsky 2` (or `nightsky aurora`) picks that one.
+While its tab is in front it holds the keyboard: only q (quit) and Ctrl-S h / Ctrl-S l (Rex's previous and next
+tab) get through, system-wide, so Cmd-Tab, Spotlight and Rex's other shortcuts do nothing. That needs Accessibility
+for Rex Server (which runs Rex's shells); without it only Cmd-Tab, Spotlight and Mission Control are held, and
+nightsky says so. Move to another tab or session and the keys are yours again until you come back (Rex reports focus
+to nightsky). The mouse and trackpad still work, so it keeps out passing keystrokes, not a determined person: the
+lock screen is the real lock.
+Claude Code sessions in the same Rex tab that finish while it runs are listed under the date
+(a Stop hook runs `nightsky --notify`). Outside Rex it lists every session.
+`nightsky --check` renders test frames of every scene.
+"""
+import functools, json, math, os, random, re, select, shutil, signal, subprocess, sys, termios, time, tty
+from types import SimpleNamespace as NS
+
+SYNODIC, NEW_MOON = 29.530588853, 947182440  # mean lunar month in days; a new moon, 2000-01-06 18:14 UTC
+PHASES = ("new moon", "waxing crescent", "first quarter", "waxing gibbous",
+          "full moon", "waning gibbous", "last quarter", "waning crescent")
+MARIA = ((-.3, -.42, .27), (.2, -.36, .18), (.38, -.06, .2), (.62, .2, .13), (.72, -.36, .09),
+         (-.62, -.02, .3), (-.14, .36, .17), (-.46, .44, .11))  # (u, v, r) in moon radii: reads as our Moon
+DIGITS = {"0": "abcdef", "1": "bc", "2": "abged", "3": "abgcd", "4": "fgbc", "5": "afgcd",
+          "6": "afgedc", "7": "abc", "8": "abcdefg", "9": "abcdfg"}
+BRAILLE = ((0x01, 0x02, 0x04, 0x40), (0x08, 0x10, 0x20, 0x80))  # dot bits by [column][row] within a cell
+TINTS = [(165, 190, 255)] * 3 + [(235, 238, 255)] * 4 + [(255, 236, 200)] * 2 + [(255, 196, 160)]
+CLOCK, TEXT, DIM, EMBER, HEAD = (200, 210, 240), (118, 130, 176), (84, 94, 136), (255, 140, 50), (255, 248, 230)
+NEWS = (255, 172, 96)  # a session that finished in the last minute
+EVENTS = os.path.expanduser("~/.cache/nightsky-events")  # one line per finished session: epoch<TAB>tab<TAB>folder
+HOTKEYS = (1, 2, 6, 32, 33, 36, 64, 65, 79, 80, 81, 82)  # macOS's own: Cmd-Tab, Cmd-`, Mission Control, Spotlight, spaces
+HELD = os.path.expanduser("~/.cache/nightsky-hotkeys")  # the ones turned off, in case nightsky dies before turning them on
+# lake
+MOON, ASH, GLOW, MIST, WATER, RIM = (238, 234, 216), (12, 14, 22), (105, 120, 170), (52, 60, 100), (5, 9, 24), (78, 90, 138)
+RIDGES = ((28, 34, 70), (16, 21, 46), (8, 12, 28))  # far, mid, near shore: never pure black
+# aurora
+SNOW_FAR, SNOW_DUSK, SNOW_NEAR, SNOW_LOW = (44, 56, 90), (30, 40, 68), (76, 92, 128), (34, 44, 74)
+FOREST, TREE = (14, 22, 40), (7, 12, 25)
+AURORA = ((0, (120, 250, 175)), (.3, (70, 215, 170)), (.65, (80, 140, 200)), (1, (130, 90, 205)))
+# seattle
+BLURPLE, NEON = (99, 91, 255), (206, 202, 255)  # Stripe's #635BFF, and the pale core of its lit wordmark
+GLASS, FRONT, EDGE, PANE = (22, 28, 58), (12, 16, 38), (58, 68, 116), (52, 62, 104)
+BAY, HAZE = (6, 10, 26), (98, 66, 106)
+SNOW, SHADE, FOOT = (134, 146, 192), (76, 86, 134), (30, 36, 70)
+STEEL, DECK, RED = (116, 126, 170), (255, 212, 150), (255, 66, 58)
+LIT = [(255, 204, 140)] * 5 + [(255, 228, 186)] * 2 + [(186, 208, 255)] * 2 + [(140, 224, 214)]
+STROKE = .115  # half the wordmark's stroke width, in x-heights
+# a cell as 2×4 sub-pixels: bit i is row i // 2, column i % 2. Unicode's octant block holds every pattern
+# not already a block element, in mask order; the four lone corners (Unicode 16 only) are left out
+OCTANTS = dict(zip((0, 255, 15, 240, 85, 170, 5, 10, 80, 160, 165, 90, 245, 95, 175, 250, 3, 192, 252, 63, 20, 40),
+                   " █▀▄▌▐▘▝▖▗▚▞▙▛▜▟\U0001FB82▂▆\U0001FB85\U0001FBE6\U0001FBE7"))
+OCTANTS.update((m, chr(0x1CD00 + i)) for i, m in enumerate(m for m in range(256) if m not in OCTANTS
+                                                                and m not in (1, 2, 64, 128)))
+
+
+def mix(a, b, k):
+    return a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k
+
+
+def half(top, bot):
+    """One cell showing two stacked pixels; a plain space where they match."""
+    t = int(top[0]), int(top[1]), int(top[2])
+    b = int(bot[0]), int(bot[1]), int(bot[2])
+    if abs(t[0] - b[0]) + abs(t[1] - b[1]) + abs(t[2] - b[2]) <= 4:
+        return "\x1b[48;2;%d;%d;%dm " % b
+    return "\x1b[38;2;%d;%d;%dm\x1b[48;2;%d;%d;%dm▀" % (t + b)
+
+
+def glyph(ch, fg, bg):
+    return "\x1b[38;2;%d;%d;%dm\x1b[48;2;%d;%d;%dm%s" % (*map(int, fg), *map(int, bg), ch)
+
+
+def octant(px):
+    """One cell from eight sub-pixels (two per row, top row first): the closest two-colour octant."""
+    lum = [c[0] * 2 + c[1] * 5 + c[2] for c in px]
+    cut = (max(lum) + min(lum)) / 2
+    mask = sum(1 << i for i, v in enumerate(lum) if v > cut)
+    mask = 0 if mask in (1, 2, 64, 128) else mask
+    mean = lambda cs: tuple(sum(c[k] for c in cs) / len(cs) for k in range(3))
+    if mask in (0, 255):
+        return "\x1b[48;2;%d;%d;%dm " % tuple(map(int, mean(px)))
+    return glyph(OCTANTS[mask], mean([c for i, c in enumerate(px) if mask >> i & 1]),
+                 mean([c for i, c in enumerate(px) if not mask >> i & 1]))
+
+
+def make_fbm(rng):
+    perm, vals = list(range(256)), [rng.random() for _ in range(256)]
+    rng.shuffle(perm)
+
+    def noise(x, y):
+        i, j = math.floor(x), math.floor(y)
+        fx, fy = x - i, y - j
+        fx, fy = fx * fx * (3 - 2 * fx), fy * fy * (3 - 2 * fy)
+        a, b = vals[perm[(perm[i & 255] + j) & 255]], vals[perm[(perm[(i + 1) & 255] + j) & 255]]
+        c, d = vals[perm[(perm[i & 255] + j + 1) & 255]], vals[perm[(perm[(i + 1) & 255] + j + 1) & 255]]
+        return a + (b - a) * fx + (c - a + (a - b + d - c) * fx) * fy
+
+    return lambda x, y, octaves=3: sum(noise(x * 2 ** o, y * 2 ** o) / 2 ** o
+                                       for o in range(octaves)) / (2 - 2 ** (1 - octaves))
+
+
+def moon_phase(now):
+    p = (now - NEW_MOON) / 86400 / SYNODIC % 1
+    return p, PHASES[int(p * 8 + .5) % 8], (1 - math.cos(2 * math.pi * p)) / 2
+
+
+def seg_pixels(ch, m):
+    """A thin seven-segment character, 2m+1 pixels tall."""
+    if ch == ":":
+        return {(0, round(m * .55)), (0, 2 * m - round(m * .55))}
+    ends = {"a": (0, 0, m, 0), "b": (m, 0, m, m), "c": (m, m, m, 2 * m), "d": (0, 2 * m, m, 2 * m),
+            "e": (0, m, 0, 2 * m), "f": (0, 0, 0, m), "g": (0, m, m, m)}
+    return {(x, y) for s in DIGITS[ch] for x in range(ends[s][0], ends[s][2] + 1)
+            for y in range(ends[s][1], ends[s][3] + 1)}
+
+
+def paint_sky(L, zenith, horizon, tint, strength):
+    """Every pixel row: a gradient reaching `horizon` at the horizon row L.hy, and a Milky Way band."""
+    ux, uy = math.cos(.56), -math.sin(.56)  # the band rises from the left horizon to the top right
+    bx, by, bw = L.W * .6, L.hy * .55, max(3.0, L.hy * .2)
+    L.sky, L.band = [], []
+    for y in range(L.P):
+        srow, brow = [], []
+        for x in range(L.W):
+            dx, dy = x - bx, y - by
+            a, d = dx * ux + dy * uy, (dy * ux - dx * uy) / bw
+            mw = 0.0
+            if abs(d) < 2.6:
+                mw = math.exp(-d * d) * max(0.0, 1.5 * L.fbm(a * .06, d * 1.4) - .25)
+                mw = min(1.0, mw * (1 - .85 * math.exp(-((d + .15) * 3.2) ** 2) * L.fbm(a * .09 + 31, d * 2.5)))
+            brow.append(mw)
+            srow.append(mix(mix(zenith, horizon, min(1.0, y / L.hy) ** 2.2), tint, mw * strength))
+        L.sky.append(srow)
+        L.band.append(brow)
+
+
+def pine(L, x0, base_y, height, col):
+    """A tiered pine silhouette, soft at its edges; keeps L.tops current."""
+    tip, tier = base_y - height, max(2.0, height / 5)
+    for y in range(max(0, int(tip)), min(L.P, int(base_y) + 1)):
+        d = y + 1 - tip
+        hw = .3 * d * (.7 + .3 * (d % tier) / tier) + .3
+        for x in range(max(0, int(x0 - hw) - 1), min(L.W, int(x0 + hw) + 2)):
+            cov = min(1.0, hw - abs(x + .5 - x0) + .5)
+            if cov > 0:
+                L.sky[y][x] = mix(L.sky[y][x], col, cov)
+                if cov > .5:
+                    L.tops[x] = min(L.tops[x], y)
+
+
+# -- lake: moonlit mountains and a rippling reflection -----------------------------------------------------
+
+def lake_paint(L):
+    W, fbm = L.W, L.fbm
+    L.hy = yw = 2 * max(1, round(L.R * .74))
+    mr = max(2.5, min(W * .09, L.R * .17))
+    L.moon = mx, my, _ = max(mr + 1, min(W * .17, L.cx - mr - 3)), max(mr + 2, yw * .26), mr
+    paint_sky(L, (6, 10, 28), (40, 44, 88), (130, 140, 190), .3)
+    L.tops = [float(yw)] * W
+    for i, (col, lo, amp, freq) in enumerate(zip(RIDGES, (.04, .02, .006), (.26, .13, .045), (.02, .04, .03))):
+        hs = [fbm(x * freq + 40 * i, 7.3 * i, 5) for x in range(W)]
+        h0, h1 = min(hs), max(hs) + 1e-9
+        top = [yw * (1 - lo - amp * ((h - h0) / (h1 - h0)) ** (1.7 - .35 * i)) for h in hs]
+        for x in range(W):
+            facing = (top[max(0, x - 1)] - top[min(W - 1, x + 1)]) * (1 if x > mx else -1)
+            rim = min(.6, max(0.0, facing) * .35) * (.6 if i else 1) if i < 2 else 0  # moonlit slopes
+            for y in range(max(0, int(top[x])), yw):
+                L.sky[y][x] = mix(L.sky[y][x], mix(col, RIM, rim * math.exp(-(y - top[x]) / 1.5)),
+                                  min(1.0, y + 1 - top[x]))
+            L.tops[x] = min(L.tops[x], top[x])
+    for y in range(yw):  # mist lying on the water
+        for x in range(W):
+            f = .45 * math.exp(-(yw - 1 - y) / max(1.0, yw * .05)) * max(0.0, 1.6 * fbm(x * .03, y * .2 + 90) - .4)
+            L.sky[y][x] = mix(L.sky[y][x], MIST, min(1.0, f))
+    L.blocked = lambda x, y: math.hypot(x + .5 - mx, y + .5 - my) < mr + 2
+
+
+def lake_minute(L, S):
+    """Moonlight and tonight's moon, then the lake's still reflection (frames add the ripples)."""
+    (mx, my, mr), yw, sky = L.moon, L.hy, S.sky
+    for y in range(yw):
+        for x in range(L.W):
+            q = max(.5, math.hypot(x + .5 - mx, y + .5 - my) / mr)
+            sky[y][x] = mix(sky[y][x], GLOW, S.lit * min(.45, .3 / (q * q) + .1 * math.exp(-q / 4)))
+    k = math.cos(2 * math.pi * S.p)
+    for y in range(max(0, int(my - mr) - 1), min(yw, int(my + mr) + 2)):
+        for x in range(max(0, int(mx - mr) - 1), min(L.W, int(mx + mr) + 2)):
+            lit_n = dark = light = 0.0
+            for sy in (.17, .5, .83):
+                for sx in (.17, .5, .83):
+                    u, v = (x + sx - mx) / mr, (y + sy - my) / mr
+                    if u * u + v * v >= 1:
+                        continue
+                    edge = k * math.sqrt(1 - v * v)  # the terminator
+                    if (u > edge) if S.p < .5 else (u < -edge):
+                        maria = sum(max(0.0, 1 - ((u - a) ** 2 + (v - b) ** 2) / r ** 2) for a, b, r in MARIA)
+                        lit_n += 1
+                        light += (.9 + .1 * math.sqrt(1 - u * u - v * v)) * (1 - .22 * min(1.0, maria))
+                    else:
+                        dark += 1
+            c = sky[y][x]
+            sky[y][x] = tuple(c[i] * (1 - lit_n / 9) + ASH[i] * dark / 9 + MOON[i] * light / 9 for i in range(3))
+    S.lake, n = [], L.P - yw
+    for k in range(n):  # a faint path of moonlight on the water
+        depth = k / max(1, n - 1)
+        src, refl, spread = sky[max(0, yw - 1 - k)], .62 - .27 * depth, mr * (.6 + 1.4 * depth)
+        sky[yw + k] = [mix(mix(WATER, src[x], refl), MOON, .08 * S.lit * math.exp(-((x - mx) / spread) ** 2))
+                       for x in range(L.W)]
+        S.lake.append(sky[yw + k])
+
+
+def ripples(L, water, t, swell=2.4):
+    """Each reflected row slides a little, more near the viewer."""
+    W, rows = L.W, {}
+    for k, row in enumerate(water):
+        amp = .3 + swell * k / max(1, len(water) - 1)
+        off = max(1 - W, min(W - 1, round(amp * math.sin(k * .9 - t * 1.6) + .6 * amp * math.sin(k * .31 + t * .7))))
+        rows[L.hy + k] = row[off:] + row[-1:] * off if off >= 0 else row[:1] * -off + row[:off]
+    return rows
+
+
+def glints(L, cx, width, t, col, amount):
+    """Short bright dashes dancing on a light's path across the water: {(x, row): mark}."""
+    marks, n = {}, (L.P - L.hy) // 2
+    for r in range(n):
+        spread = width * (.6 + 1.4 * r / max(1, n - 1))
+        for x in range(max(0, int(cx - 2 * spread)), min(L.W, int(cx + 2 * spread) + 1)):
+            g = (x - cx) / spread
+            wave = math.sin(x * .55 + r * 2.9 - t * 2.2) * math.sin(x * .19 - r * 1.9 + t * 1.2)
+            s = amount * math.exp(-g * g) * (wave - .45) / .55
+            if s > .06:
+                marks[x, L.hy // 2 + r] = "━" if s > .5 else "─", col, .3 + .7 * s
+    return marks
+
+
+def lake_animate(L, S, t):
+    mx, _, mr = L.moon
+    return ripples(L, S.lake, t), glints(L, mx, mr, t, MOON, S.lit)
+
+
+# -- aurora: curtains of light over a snowy forest -----------------------------------------------------------
+
+def aurora_paint(L):
+    W, P, fbm, rng = L.W, L.P, L.fbm, L.rng
+    L.hy = hy = 2 * max(1, round(L.R * .7))
+    paint_sky(L, (4, 8, 24), (20, 40, 64), (110, 150, 175), .14)
+    L.tops = [float(P)] * W
+    far = [hy - hy * (.015 + .07 * fbm(x * .03, 3.1, 4)) for x in range(W)]
+    near = [hy + (P - hy) * (.3 + .35 * fbm(x * .02 + 9, 6.2, 4)) for x in range(W)]
+    for x in range(W):  # two snowfields, catching the sky's light at their crests
+        for y in range(max(0, int(far[x])), P):
+            back = mix(SNOW_FAR, SNOW_DUSK, min(1.0, (y - far[x]) / max(1.0, near[x] - far[x])))
+            front = mix(SNOW_NEAR, SNOW_LOW, min(1.0, max(0.0, y - near[x]) / max(1.0, P - near[x])))
+            col = mix(back, front, min(1.0, max(0.0, y + 1 - near[x])))
+            L.sky[y][x] = mix(L.sky[y][x], col, min(1.0, y + 1 - far[x]))
+        L.tops[x] = far[x]
+    for x0 in range(0, W, 2):  # a forest along the far ridge
+        if fbm(x0 * .09, 40) > .45 and rng.random() < .6:
+            pine(L, x0 + rng.random(), far[x0] + 2, hy * rng.uniform(.07, .14), FOREST)
+    for lo, hi in ((-.02, .12), (.88, 1.02)):  # tall pines framing both sides
+        for _ in range(3):
+            pine(L, rng.uniform(lo, hi) * W, P + 2, P * rng.uniform(.3, .56), TREE)
+    L.prof = [math.exp(-h / (.26 * hy)) * min(1.0, (h + 1) / 2.5) for h in range(hy + 2)]
+    L.acol = []
+    for h in range(hy + 2):
+        f = min(1.0, h / (.75 * hy))
+        (f0, c0), (f1, c1) = next((AURORA[i], AURORA[i + 1]) for i in range(3) if f <= AURORA[i + 1][0])
+        L.acol.append(mix(c0, c1, (f - f0) / (f1 - f0)))
+    L.a_rows = 0, int(hy * .8)
+
+
+def aurora_animate(L, S, t):
+    W, hy, prof, acol, tops = L.W, L.hy, L.prof, L.acol, L.tops
+    e1, e2, p1, p2 = [], [], [], []
+    for x in range(W):  # each curtain's lower edge waves; rays drift along it
+        wob = .07 * math.sin(x * .031 + t * .11) + .04 * math.sin(x * .083 - t * .17) + .015 * math.sin(x * .19 + t * .37)
+        e1.append(hy * (.58 + wob))
+        e2.append(hy * (.36 + .6 * wob + .04 * math.sin(x * .05 + t * .07)))
+        ray = math.sin(x * .45 + 2.5 * math.sin(x * .037 + t * .13) - t * .7)
+        p1.append(max(0.0, .5 + .6 * math.sin(x * .02 + t * .045 + 1)) * (.55 + .45 * ray * ray))
+        ray2 = math.sin(x * .7 - t * .9 + 3 * math.sin(x * .03 + t * .1))
+        p2.append(.5 * max(0.0, .5 + .6 * math.sin(x * .027 - t * .05 + 4)) * (.6 + .4 * ray2 * ray2))
+    active = [x for x in range(W) if p1[x] + p2[x] > .02]
+    rows = {}
+    for y in range(*L.a_rows):
+        row, fade = S.sky[y][:], min(1.0, (y + 1) / (.2 * hy)) * .6  # thinning out towards the zenith
+        for x in active:
+            if y >= tops[x]:
+                continue
+            h1, h2 = e1[x] - y, e2[x] - y
+            i1 = p1[x] * (prof[int(h1)] if h1 >= 0 else math.exp(1.3 * h1) * .4) if h1 > -4 else 0.0
+            i2 = p2[x] * (prof[int(h2)] if h2 >= 0 else math.exp(1.3 * h2) * .4) if h2 > -4 else 0.0
+            if i1 + i2 > .02:
+                h = h1 if i1 >= i2 else h2
+                row[x] = mix(row[x], acol[max(0, int(h))], min(.6, (i1 + i2) * fade))
+        rows[y] = row
+    return rows, {}
+
+
+# -- seattle: the skyline across Elliott Bay, the Space Needle, Mount Rainier and the Stripe office -----------
+
+def arc(cx, cy, rx, ry, a0, a1, n=12):
+    return [(cx + rx * math.cos(math.radians(a0 + (a1 - a0) * i / n)),
+             cy + ry * math.sin(math.radians(a0 + (a1 - a0) * i / n))) for i in range(n + 1)]
+
+
+def word_layout():
+    """Stripe's wordmark as stroke centrelines, x-height 1 above the baseline: each letter's
+    (left, right, segments), and the word's width."""
+    letters = (
+        [arc(.32, .72, .21, .165, 15, 200) + arc(.32, .28, .21, .165, 20, -165)],  # s
+        [[(.15, 1.12)] + arc(.33, .3, .18, .18, 180, 270) + [(.42, .115)], [(.02, .885), (.4, .885)]],  # t
+        [[(.115, .115), (.115, .885)], arc(.4, .48, .285, .405, 175, 95) + [(.47, .87)]],  # r
+        [[(.115, .115), (.115, .885)], [(.115, 1.27)]],  # i
+        [[(.115, .885), (.115, -.3)], arc(.375, .5, .26, .385, 0, 360, 24)],  # p
+        [arc(.355, .5, .24, .385, 0, 305, 24), [(.115, .5), (.595, .5)]],  # e
+    )
+    word, pen = [], 0.0
+    for strokes in letters:
+        xs = [x for s in strokes for x, _ in s]
+        dx, right = pen + STROKE - min(xs), pen + max(xs) - min(xs) + 2 * STROKE
+        word.append((pen, right, [((ax + dx, ay), (bx + dx, by))
+                                  for s in strokes for (ax, ay), (bx, by) in zip(s, s[1:] or s)]))
+        pen = right + .06
+    return word, pen - .06
+
+
+WORD, WORD_W = word_layout()
+WORD_TOP, WORD_BOT = 1.27 + STROKE, -.3 - STROKE
+
+
+def wordmark(h):
+    """The wordmark at an x-height of h pixels: {(x, y): coverage} from its top-left corner."""
+    def dist(u, v, segs):
+        best = 9.0
+        for (ax, ay), (bx, by) in segs:
+            dx, dy = bx - ax, by - ay
+            k = max(0.0, min(1.0, ((u - ax) * dx + (v - ay) * dy) / (dx * dx + dy * dy or 1)))
+            best = min(best, (u - ax - k * dx) ** 2 + (v - ay - k * dy) ** 2)
+        return math.sqrt(best)
+
+    cover, edge, subs = {}, .71 / h, (1 / 6, .5, 5 / 6)
+    for left, right, segs in WORD:
+        for x in range(int(left * h), math.ceil(right * h)):
+            for y in range(math.ceil((WORD_TOP - WORD_BOT) * h)):
+                d = dist((x + .5) / h, WORD_TOP - (y + .5) / h, segs) - STROKE
+                if d < edge:  # near a stroke's edge: sample it 3×3
+                    c = 1.0 if d < -edge else sum(dist((x + sx) / h, WORD_TOP - (y + sy) / h, segs) < STROKE
+                                                  for sx in subs for sy in subs) / 9
+                    cover[x, y] = max(cover.get((x, y), 0.0), c)
+    return cover
+
+
+def blur(grid, r):
+    """A box blur, twice each way: close to a gaussian."""
+    for _ in range(4):
+        grid = [list(col) for col in zip(*[[sum(row[max(0, i - r):i + r + 1]) / (2 * r + 1) for i in range(len(row))]
+                                           for row in grid])]
+    return grid
+
+
+def shrink(fine, y, W):
+    """Pixel row y of a twice-as-fine buffer: each pixel the mean of its 2×2 sub-pixels."""
+    a, b = fine[2 * y], fine[2 * y + 1]
+    return [tuple((a[2 * x][k] + a[2 * x + 1][k] + b[2 * x][k] + b[2 * x + 1][k]) / 4 for k in range(3))
+            for x in range(W)]
+
+
+def seattle_paint(L):
+    W, P, fbm, rng = L.W, L.P, L.fbm, L.rng
+    L.hy = hy = 2 * max(1, round(L.R * .75))
+    bl, _, br, bb = L.box
+    safe = min(hy - 2, 2 * bb + 2)  # the first pixel row clear of the clock, date and session lines
+    band, u = hy - safe, P / 72
+    paint_sky(L, (6, 9, 28), (58, 44, 92), (130, 122, 190), .1)
+    for y in range(hy):  # the city's glow, low in the sky
+        k = .5 * math.exp(-(hy - 1 - y) / max(1.0, hy * .16))
+        L.sky[y] = [mix(c, HAZE, k) for c in L.sky[y]]
+    # the city is drawn at twice the resolution (2×2 sub-pixels a pixel), so its cells can be octants
+    FW, FH = 2 * W, 2 * hy
+    F = L.fine = [[c for c in L.sky[fy // 2] for _ in (0, 1)] for fy in range(FH)]
+    tops, L.windows, L.lights, L.beacons = [float(FH)] * FW, {}, {}, []  # lights: what the bay reflects
+
+    def dab(fx, fy, col, cov=1.0):
+        if 0 <= fx < FW and 0 <= fy < FH and cov > 0:
+            F[fy][fx] = mix(F[fy][fx], col, min(1.0, cov))
+            if cov > .5:
+                tops[fx] = min(tops[fx], fy)
+                L.windows.pop((fx, fy), None)
+
+    V = hy - safe - 1.0  # Mount Rainier, far off under the clock: broad, its summit a dome
+    cx, half = W * .5, max(4.0, min(W * .6, 2.6 * V))
+    for fx in range(FW):
+        x = (fx + .5) / 2
+        d = (x - cx) / half
+        lift = max(0.0, 1 - math.sqrt(d * d + .0025)) ** 1.3 / .935 + .04 * math.exp(-((d + .3) / .06) ** 2)
+        ridge = 2 * (hy - V * min(1.0, lift) * (.98 + .02 * fbm(x * .3, 2.0)))  # in sub-pixels
+        lit, foot = max(0.0, min(1.0, .6 - .9 * d)), .45 + .2 * fbm(x * .15, 8.0)  # moonlit from the west
+        for fy in range(max(0, int(ridge)), FH):
+            y = (fy + .5) / 2
+            rib = fbm(9 * math.atan2(x - cx, y - safe + .15 * V), 3.0)  # glaciers and ribs of rock
+            depth = (y - ridge / 2) / max(1.0, V)
+            col = mix(mix(SHADE, SNOW, lit * (.6 + .4 * rib)), FOOT, min(1.0, max(0.0, 3 * (depth - foot))))
+            dab(fx, fy, mix(col, F[fy][fx], .15 + .55 * depth), fy + 1 - ridge)
+
+    def block(x0, x1, top, col, crown=0, keen=1.0, pitch=None):
+        """A building from x0 to x1 with its roof at top, in pixels; drawn, and its windows listed, in sub-pixels."""
+        x0, x1, top = max(0, round(2 * x0)), min(FW, round(2 * x1)), max(0, round(2 * top))
+        w, step, pitch = x1 - x0, max(1, round((FH - top) * .06)), pitch or rng.choice((1, 2, 2))
+        if w < 3 or top > FH - 5:
+            return
+        for x in range(x0, x1):
+            t = top + (step if crown == 1 and min(x - x0, x1 - 1 - x) < w // 4 else 0)  # a set-back crown
+            t += round(2 * step * (x - x0) / (w - 1)) if crown == 3 else 0  # a sloping roof
+            for y in range(t, FH):
+                F[y][x] = EDGE if x == x0 and y > t else col
+                L.windows.pop((x, y), None)
+            if x0 < x < x1 - 1 and (x - x0 - 1) % pitch == 0:
+                for y in range(t + 2, FH - 1, 3):
+                    F[y][x] = mix(col, PANE, .5)
+                    L.windows[x, y] = col, rng.choice(LIT), rng.uniform(.45, .9), rng.random(), rng.uniform(20, 160), keen
+            tops[x] = min(tops[x], t)
+        if crown == 2:  # a mast with a warning light
+            mx, tip = x0 + w // 2, max(0, top - 3 * step)
+            for y in range(tip, top):
+                F[y][mx] = mix(F[y][mx], EDGE, .7)
+            tops[mx] = min(tops[mx], tip)
+            L.beacons.append((mx // 2, tip // 4, rng.random()))
+
+    h = P * .095  # the Stripe office: a tower east of the clock (under it in a narrow tab), its wordmark on the roof
+    sw, sh = WORD_W * h, (WORD_TOP - WORD_BOT) * h
+    xs = max(sw / 2 + 1, min(W - sw / 2 - 1, (br + W) / 2))
+    sy = round(L.cy + L.m) if xs - sw / 2 > br + 1 else min(safe, hy - round(sh) - max(3, round(band * .35)))
+
+    def height(x):  # how tall the towers stand: low under the clock, a downtown core to the east
+        if x > br:
+            return band * 1.25
+        return band * (.2 + .3 * abs(2 * x - W) / max(1, br - bl)) if x >= bl else band * .8
+
+    x = 0.0
+    while x < W:
+        w = rng.uniform(3, 7) * u
+        if x + w > xs - sw / 2 - 1 and x < xs + sw / 2 + 1:
+            x = xs + sw / 2 + 1 + rng.uniform(0, 2) * u
+            continue
+        block(x, x + w, hy - height(x + w / 2) * rng.uniform(.5, 1), mix(GLASS, EDGE, rng.uniform(0, .2)),
+              rng.choice((0, 0, 1, 2, 3)))
+        x += w + rng.choice((0, 0, 1)) * u
+    block(xs - sw * .43, xs + sw * .43, sy + round(sh) + 1, (26, 30, 66), keen=1.15, pitch=1)
+    ox, pad, letters = round(xs - sw / 2), max(2, round(h * .7)), wordmark(2 * h)
+    grid = [[0.0] * (math.ceil(sw) + 2 * pad + 1) for _ in range(math.ceil(sh) + 2 * pad + 1)]
+    for (i, j), c in letters.items():
+        grid[j // 2 + pad][i // 2 + pad] += c / 4
+    for j, row in enumerate(blur(grid, max(1, round(h * .22)))):  # the sign's glow
+        for i, g in enumerate(row):
+            for fy in (2 * (sy - pad + j), 2 * (sy - pad + j) + 1):
+                for fx in (2 * (ox - pad + i), 2 * (ox - pad + i) + 1):
+                    if 0 <= fx < FW and 0 <= fy < FH:
+                        F[fy][fx] = mix(F[fy][fx], BLURPLE, min(.45, 1.1 * g))
+    for (i, j), c in letters.items():
+        fx, fy = 2 * ox + i, 2 * sy + j
+        dab(fx, fy, mix(BLURPLE, NEON, .8 * c), c)
+        if c > .5 and 0 <= fx < FW and 0 <= fy < FH:
+            L.lights[fx // 2, fy // 2] = F[fy][fx]
+    L.sign = xs, sw
+
+    nx = max(4.0, bl / 2)  # the Space Needle, out west at Seattle Center
+    H = hy - (hy * .2 if nx + .12 * hy < bl else safe)
+    for fy in range(max(0, round(2 * (hy - H))), FH):
+        f = (hy - (fy + .5) / 2) / H  # 0 at its foot, 1 at the tip of the spire
+        if f > .9:
+            spans = [(nx - .25, nx + .25, STEEL)]
+        elif f > .875:
+            spans = [(nx - H * (.06 - 1.8 * (f - .875)), nx + H * (.06 - 1.8 * (f - .875)), STEEL)]
+        elif f > .8:  # the top house, its windows lit
+            g = (f - .8) / .075
+            hw = H * (.065 + .05 * g / .45 if g < .45 else .115 - .05 * (g - .45) / .55)
+            spans = [(nx - hw, nx + hw, DECK if .25 < g < .6 else mix(STEEL, NEON, .3))]
+        else:  # three pairs of legs, pinched at the waist, around the core
+            s = H * (.012 + (.083 * ((.52 - f) / .52) ** 1.5 if f < .52 else .053 * ((f - .52) / .28) ** 1.6))
+            lw = max(.25, .01 * H)
+            spans = [(nx + o - lw, nx + o + lw, STEEL) for o in (-s, 0, s)]
+        for a, b, col in spans:
+            for fx in range(max(0, int(2 * a)), min(FW, int(2 * b) + 1)):
+                cov = min(fx + 1.0, 2 * b) - max(float(fx), 2 * a)
+                dab(fx, fy, col, cov)
+                if col == DECK and cov > .5:
+                    L.lights[fx // 2, fy // 2] = DECK
+    L.beacons.append((int(nx), round(2 * (hy - H)) // 4, .5))
+
+    x = 0.0
+    while x < W:  # the waterfront: low buildings and pier lights
+        w = rng.uniform(2, 6) * u
+        block(x, x + w, hy - max(3.0, band * rng.uniform(.06, .3)), FRONT, keen=.7)
+        x += w + rng.uniform(0, 6) * u
+    for fx in range(FW):
+        if rng.random() < .08:
+            F[FH - 2][fx] = L.lights[fx // 2, hy - 1] = mix(FRONT, rng.choice(LIT), .8)
+            L.windows.pop((fx, FH - 2), None)
+    L.ferry = rng.random()  # where on its crossing the ferry starts
+    L.tops = [min(tops[2 * x], tops[2 * x + 1]) / 2 for x in range(W)]
+    for y in range(hy):
+        L.sky[y] = shrink(F, y, W)
+
+
+def seattle_minute(L, S):
+    """Tonight's lit windows, fewer as the night wears on; the city's cells; its reflection in the bay."""
+    sky, hy, W, (xs, sw) = S.sky, L.hy, L.W, L.sign
+    lt = time.localtime(S.now)
+    late = (lt.tm_hour + lt.tm_min / 60 - 18) % 24
+    duty = .42 - .022 * (late if late < 12 else 0)  # offices empty out through the night
+    fine, lights = [row[:] for row in L.fine], dict(L.lights)
+    for (fx, fy), (glass, col, b, phase, period, keen) in L.windows.items():
+        if (S.now / 60 / period + phase) % 1 < duty * keen:
+            fine[fy][fx] = mix(glass, col, b)
+            if b > .84:  # the brightest reach the water
+                lights[fx // 2, fy // 2] = fine[fy][fx]
+    S.cells = {}
+    for r in range(hy // 2):
+        sky[2 * r], sky[2 * r + 1] = shrink(fine, 2 * r, W), shrink(fine, 2 * r + 1, W)
+        for x in range(W):
+            px = [fine[4 * r + j][2 * x + i] for j in range(4) for i in range(2)]
+            if not px[0] == px[1] == px[2] == px[3] or not px[4] == px[5] == px[6] == px[7]:
+                S.cells[x, r] = octant(px)  # else a plain half-block cell shows it exactly
+    S.lake, n = [], L.P - hy
+    for k in range(n):  # the bay: a dim mirror, with each light drawn out into a streak
+        depth = k / max(1, n - 1)
+        m, s = hy - 1 - k / .6, 1.5 + 4 * depth  # the row it mirrors, and how far lights reach into it
+        ys = range(max(0, min(hy - 1, round(m - s))), max(1, min(hy, round(m + s) + 1)))
+        mirror, spread, row = sky[max(0, round(m))], sw * .3 * (.6 + 1.4 * depth), []
+        for x in range(W):
+            c = mix(mix(BAY, mirror[x], .25 - .12 * depth), BLURPLE, .18 * math.exp(-((x - xs) / spread) ** 2))
+            near = [lights[x, y] for y in ys if (x, y) in lights]
+            row.append(mix(c, max(near, key=sum), .5 - .25 * depth) if near else c)
+        sky[hy + k] = row
+        S.lake.append(row)
+
+
+def seattle_animate(L, S, t):
+    rows, marks = ripples(L, S.lake, t, 1.4), glints(L, L.sign[0], L.sign[1] * .3, t, mix(BLURPLE, NEON, .4), .9)
+    for x, r, phase in L.beacons:  # aircraft warning lights
+        if (t / 1.7 + phase) % 1 < .45 and 0 <= x < L.W:
+            marks[x, r] = "•", RED, .95
+    size = max(4, round(L.P / 6))  # a ferry crossing the bay, every six minutes or so
+    th, x0, y = max(1, size // 10), round((t / 360 + L.ferry) % 1 * (L.W + 2 * size)) - size, L.hy + len(S.lake) // 4
+    if y + 3 * th <= L.P:
+        for i in range(max(0, -x0), min(size, L.W - x0)):
+            for j in range(th):  # the hull, then a deck of lit windows, then the wheelhouse
+                rows[y + 2 * th + j][x0 + i] = STEEL
+                rows[y + th + j][x0 + i] = DECK if i // th % 2 and th <= i < size - th else mix(STEEL, BAY, .3)
+                if size * .35 <= i < size * .6:
+                    rows[y + j][x0 + i] = mix(STEEL, NEON, .3)
+    return rows, marks
+
+
+SCENES = {
+    "lake": NS(paint=lake_paint, minute=lake_minute, animate=lake_animate),
+    "aurora": NS(paint=aurora_paint, minute=lambda L, S: None, animate=aurora_animate),
+    "seattle": NS(paint=seattle_paint, minute=seattle_minute, animate=seattle_animate),
+}
+
+
+# -- shared: layout, stars, clock, meteors, drawing ---------------------------------------------------------
+
+@functools.lru_cache(maxsize=1)
+def base(name, W, R):
+    """What only the scene and tab size change: layout, the painted scene and its stars."""
+    rng = random.Random(W * 7919 + R)
+    L = NS(W=W, R=R, P=2 * R, rng=rng, fbm=make_fbm(rng), blocked=lambda x, y: False)
+    L.m = max(2, min(round(R * .12), int((W * .36 - 13) / 4)))
+    cw = 4 * L.m + 13
+    L.cx, L.cy = (W - cw) // 2, 2 * max(1, round(max(1, round(R * .74)) * .12))
+    L.text_row = (L.cy + 2 * L.m) // 2 + 2
+    tw = max(cw, 46)  # room kept clear of stars for the clock, date and moon phase
+    L.box = box = (W - tw) // 2 - 1, L.cy // 2 - 1, (W + tw) // 2 + 1, L.text_row + 5
+    SCENES[name].paint(L)
+    L.stars, n = {}, L.hy // 2 * W
+    for i in range(n // 16 + n // 6):
+        x, y = rng.randrange(W), rng.randrange(max(1, L.hy // 2))
+        milky = i >= n // 16
+        if (2 * y + 3 >= L.tops[x] or box[0] <= x <= box[2] and box[1] <= y <= box[3]
+                or L.blocked(x, 2 * y) or L.blocked(x, 2 * y + 1)
+                or milky and rng.random() > L.band[2 * y][x] ** 1.5):
+            continue
+        b = (.1 + .5 * rng.random() ** 4) if milky else (.15 + .85 * rng.random() ** 2.5)
+        b *= min(1.0, (L.tops[x] - 2 * y) / (.15 * L.hy))  # fainter near the horizon
+        ch = "✦" if b > .85 else "•" if b > .55 else "·"
+        L.stars[x, y] = (ch, rng.choice(TINTS), b, rng.uniform(.5, 2.5), rng.uniform(3, 7),
+                         rng.uniform(0, 7), rng.uniform(0, 7))
+    return L
+
+
+def scene(name, W, R, now, events=(), note=""):
+    """The base plus what changes by the minute: the scene's own touches, the clock, date and moon phase."""
+    L = base(name, W, R)
+    p, phase, lit = moon_phase(now)
+    S = NS(sky=[row[:] for row in L.sky], p=p, lit=lit, now=now)
+    SCENES[name].minute(L, S)
+    lt = time.localtime(now)
+    S.clock, S.clock_px, x = set(), {}, L.cx
+    for ch in time.strftime("%H:%M", lt):
+        for gx, gy in seg_pixels(ch, L.m):
+            px, py = x + gx, L.cy + gy
+            if 0 <= px < W and 0 <= py < L.hy:
+                S.sky[py][px] = mix(S.sky[py][px], CLOCK, .92)
+                S.clock.add((px, py // 2))
+                S.clock_px.setdefault(py, []).append(px)
+        x += 3 if ch == ":" else L.m + 3
+    date = f"{time.strftime('%A', lt)} {lt.tm_mday} {time.strftime('%B', lt)}".upper()
+    date = " ".join(date) if 2 * len(date) < W - 4 else date
+    S.texts = {}
+    lines = [(date, TEXT), (f"{phase} · {round(lit * 100)}% lit", DIM)] + [(note, NEWS)] * bool(note) + [("", DIM)]
+    for when, folder in events:  # newest first
+        stamp = time.strftime("%H:%M" if now - when < 72000 else "%a %H:%M", time.localtime(when))
+        lines.append((f"✓ {folder} finished {stamp}", NEWS if now - when < 60 else TEXT))
+    for row, (s, col) in enumerate(lines, L.text_row):
+        for i, ch in enumerate(s):
+            if 0 <= (W - len(s)) // 2 + i < W and row < L.hy // 2:
+                S.texts[(W - len(s)) // 2 + i, row] = ch, col
+    S.static = []
+    for r in range(R):
+        top, bot = S.sky[2 * r], S.sky[2 * r + 1]
+        S.static += [glyph(*S.texts[x, r], mix(top[x], bot[x], .5)) if (x, r) in S.texts else half(top[x], bot[x])
+                     for x in range(W)]
+    for (x, r), cell in getattr(S, "cells", {}).items():  # a scene's finer cells, under the clock and text
+        if (x, r) not in S.clock and (x, r) not in S.texts:
+            S.static[r * W + x] = cell
+    return S
+
+
+def rex_tab():
+    """The Rex tab (window) this process's pane is in, or "" outside Rex."""
+    if not os.environ.get("REX_BLOCK"):
+        return ""
+    try:
+        run = subprocess.run(["rex", "whoami", "--json", "--timeout", "2s"], capture_output=True, text=True, timeout=3)
+        return json.loads(run.stdout).get("window_id", "")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return ""
+
+
+def notify():
+    """The Stop hook: note that a Claude session finished, in which Rex tab and folder."""
+    try:
+        cwd = json.load(sys.stdin).get("cwd") or os.getcwd()
+    except ValueError:
+        cwd = os.getcwd()
+    os.makedirs(os.path.dirname(EVENTS), exist_ok=True)
+    with open(EVENTS, "a") as f:
+        f.write(f"{time.time():.0f}\t{rex_tab()}\t{os.path.basename(cwd.rstrip('/')) or cwd}\n")
+
+
+def finished(since, tab):
+    """The three newest sessions that finished after `since` in this tab (any tab if ""), newest first."""
+    try:
+        with open(EVENTS, "rb") as f:
+            f.seek(max(0, os.fstat(f.fileno()).st_size - 4096))
+            lines = f.read().decode(errors="replace").splitlines()
+    except OSError:
+        return []
+    got = [line.split("\t") for line in lines]
+    return [(int(e[0]), e[2]) for e in got if len(e) == 3 and e[0].isdigit() and int(e[0]) >= since
+            and (not tab or e[1] == tab)][-3:][::-1]
+
+
+def new_meteor(rng, W, hy, t):
+    x, y = rng.uniform(.15, .85) * W, rng.uniform(.04, .4) * hy
+    ang, sp = math.radians(rng.uniform(15, 35)), rng.uniform(45, 85)
+    vx = sp * math.cos(ang) * (-1 if x > W / 2 else 1)
+    return x, y, vx, sp * math.sin(ang), t, rng.uniform(.6, 1.1), rng.uniform(10, 22)
+
+
+def meteor_cells(m, t, tops):
+    """A thin streak of braille dots, white-hot head fading to an orange tail: {(x, row): (dots, colour, alpha)}."""
+    x0, y0, vx, vy, born, life, length = m
+    a, sp = t - born, math.hypot(vx, vy)
+    env = math.sin(math.pi * min(1.0, a / life)) ** .5
+    trail, d, cells = max(1.0, min(length, sp * a)), 0.0, {}
+    while d <= trail:
+        x, y = x0 + vx * a - vx / sp * d, y0 + vy * a - vy / sp * d
+        dx, dy = math.floor(x * 2), math.floor(y * 2)  # braille dots: 2 per column, 4 per cell row
+        if 0 <= dx // 2 < len(tops) and 0 <= y < tops[dx // 2] - .5:
+            dots, col, al = cells.get((dx // 2, dy // 4), (0, HEAD, 0.0))
+            f = (.45 + .55 * (1 - d / trail) ** 2) * env
+            if f > al:
+                col, al = mix(HEAD, EMBER, min(1.0, 2.5 * d / trail)), f
+            dots |= BRAILLE[dx % 2][dy % 4]
+            if d < trail * .3 and dy % 4 < 3:  # a thicker head, tapering to a thin tail
+                dots |= BRAILLE[dx % 2][dy % 4 + 1]
+            cells[dx // 2, dy // 4] = dots, col, al
+        d += .25
+    return cells
+
+
+def frame(name, W, R, S, t, meteor):
+    """Every cell's text for time t: the static scene, with moving rows, stars, marks and a meteor on top."""
+    L = base(name, W, R)
+    rows, marks = SCENES[name].animate(L, S, t)
+    rows = dict(rows)
+    for y in rows.keys() & S.clock_px.keys():  # keep the clock over anything that moves
+        rows[y] = rows[y][:]
+        for x in S.clock_px[y]:
+            rows[y][x] = mix(rows[y][x], CLOCK, .92)
+    px = lambda y: rows.get(y) or S.sky[y]
+    cells = S.static[:]
+    for r in {y // 2 for y in rows}:
+        top, bot = px(2 * r), px(2 * r + 1)
+        cells[r * W:(r + 1) * W] = [glyph(*S.texts[x, r], mix(top[x], bot[x], .5)) if (x, r) in S.texts
+                                    else half(top[x], bot[x]) for x in range(W)]
+
+    def put(x, r, ch, col, alpha):
+        bg = mix(px(2 * r)[x], px(2 * r + 1)[x], .5)
+        cells[r * W + x] = glyph(ch, mix(bg, col, alpha), bg)
+
+    for (x, y), (ch, tint, b0, s1, s2, p1, p2) in L.stars.items():
+        b = round(b0 * (.72 + .18 * math.sin(t * s1 + p1) + .1 * math.sin(t * s2 + p2)) * 16) / 16
+        if b > 0:
+            put(x, y, ch, tint, b)
+    for (x, r), mark in marks.items():
+        put(x, r, *mark)
+    if meteor:
+        for (x, r), (dots, col, al) in meteor_cells(meteor, t, L.tops).items():
+            if r < L.hy // 2 and (x, r) not in S.clock and (x, r) not in S.texts:
+                put(x, r, chr(0x2800 + dots), col, al)
+    return cells
+
+
+def restore_hotkeys(cg):
+    """Turn back on the macOS shortcuts a run turned off. They stay off past the process, so this also mends a run that died."""
+    try:
+        with open(HELD) as f:
+            for k in f.read().split():
+                cg.CGSSetSymbolicHotKeyEnabled(int(k), True)
+        os.remove(HELD)
+    except OSError:
+        pass
+
+
+def hold_keys():
+    """Turn off macOS's own shortcuts in HOTKEYS, and swallow every key system-wide but q, Ctrl-S h and Ctrl-S l.
+    Returns whether keys are swallowed (that needs Accessibility for the terminal app) and a function that lets go."""
+    import ctypes, ctypes.util, threading
+    cg = ctypes.CDLL(ctypes.util.find_library("CoreGraphics"))
+    cf = ctypes.CDLL(ctypes.util.find_library("CoreFoundation"))
+    cg.CGSIsSymbolicHotKeyEnabled.restype = ctypes.c_bool
+    restore_hotkeys(cg)
+    on = [k for k in HOTKEYS if cg.CGSIsSymbolicHotKeyEnabled(k)]  # leave alone any already off, say for Raycast
+    os.makedirs(os.path.dirname(HELD), exist_ok=True)
+    with open(HELD, "w") as f:
+        f.write(" ".join(map(str, on)))
+    for k in on:
+        cg.CGSSetSymbolicHotKeyEnabled(k, False)
+
+    vp, CB = ctypes.c_void_p, ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_void_p)
+    cg.CGEventTapCreate.restype, cg.CGEventTapCreate.argtypes = vp, (ctypes.c_uint32,) * 3 + (ctypes.c_uint64, CB, vp)
+    cg.CGEventGetIntegerValueField.restype, cg.CGEventGetIntegerValueField.argtypes = ctypes.c_int64, (vp, ctypes.c_uint32)
+    cg.CGEventGetFlags.restype, cg.CGEventGetFlags.argtypes = ctypes.c_uint64, (vp,)
+    cg.CGEventTapEnable.argtypes = vp, ctypes.c_bool
+    cf.CFMachPortCreateRunLoopSource.restype, cf.CFMachPortCreateRunLoopSource.argtypes = vp, (vp, vp, ctypes.c_long)
+    cf.CFRunLoopGetCurrent.restype, cf.CFRunLoopAddSource.argtypes = vp, (vp, vp, vp)
+    CTRL, MODS = 1 << 18, 0xF << 17  # MODS: shift, control, option, command
+    # ponytail: key codes are where Q, S, H and L sit on a US layout; on another, map the letters with UCKeyTranslate
+    Q, PREFIX, NAV = (12, 0), (1, CTRL), {(4, 0), (37, 0)}  # q; Ctrl-S, Rex's prefix; then h or l
+    armed = False  # the last key down was Ctrl-S
+
+    def seen(proxy, kind, event, _):
+        nonlocal armed
+        if kind == 0xFFFFFFFE:  # macOS turned the tap off for being slow: turn it back on
+            cg.CGEventTapEnable(tap, True)
+        if kind not in (10, 11):
+            return event
+        key = cg.CGEventGetIntegerValueField(event, 9), cg.CGEventGetFlags(event) & MODS  # 9: the key code
+        if kind == 11:  # a key up: let any of the allowed keys come up, whatever modifiers are still held
+            return event if key[0] in (12, 1, 4, 37) else None
+        ok = key == Q or key == PREFIX or armed and key in NAV
+        armed = key == PREFIX
+        return event if ok else None
+
+    hold_keys.callback = cb = CB(seen)  # kept alive for as long as the tap may call it
+    tap = cg.CGEventTapCreate(1, 0, 0, 1 << 10 | 1 << 11, cb, None)  # the session, ahead of other taps, able to drop
+
+    def run():
+        src = cf.CFMachPortCreateRunLoopSource(None, tap, 0)
+        cf.CFRunLoopAddSource(cf.CFRunLoopGetCurrent(), src, vp.in_dll(cf, "kCFRunLoopCommonModes"))
+        cf.CFRunLoopRun()
+
+    if tap:
+        threading.Thread(target=run, daemon=True).start()
+
+    def release():
+        if tap:
+            cg.CGEventTapEnable(tap, False)
+            cf.CFMachPortInvalidate(vp(tap))  # its run loop has nothing left, so the thread ends
+        restore_hotkeys(cg)
+
+    return bool(tap), release
+
+
+# a paste, an escape sequence (arrows, Alt-q), q, or any other byte
+KEYS = re.compile(rb"\x1b\[200~.*?(?:\x1b\[201~|$)|\x1b\[[0-9;:?]*[ -/]*[@-~]|\x1b.?|(q)|.", re.S)
+
+
+def unlocks(data):
+    """Whether typed input holds a plain q."""
+    return any(m[1] for m in KEYS.finditer(data))
+
+
+def focused(data):
+    """True if the terminal last reported the tab coming into focus, False if leaving it, None if neither."""
+    seen = re.findall(rb"\x1b\[([IO])", data)
+    return seen[-1] == b"I" if seen else None
+
+
+def main(name):
+    fd, out = sys.stdin.fileno(), sys.stdout
+    saved = termios.tcgetattr(fd)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit())
+    signal.signal(signal.SIGHUP, lambda *_: sys.exit())  # the tab closed: still let go of the keys
+    tty.setcbreak(fd)
+    mode = termios.tcgetattr(fd)  # Ctrl-C, Ctrl-Z, Ctrl-\ and Ctrl-S arrive as keys, not signals or a pause
+    mode[0] &= ~termios.IXON
+    mode[3] &= ~(termios.ISIG | termios.IEXTEN)
+    termios.tcsetattr(fd, termios.TCSANOW, mode)
+    out.write("\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[?2004h\x1b[?1004h")  # bracketed paste (a pasted q doesn't count), focus
+    rng, start = random.Random(), time.time()
+    shown, key, meteor, next_meteor, release = [], None, None, 4.0, None
+    try:
+        held, release = hold_keys()
+        note = "" if held else "keys not held: allow Rex Server in Settings › Privacy & Security › Accessibility"
+        while True:
+            now = time.time()
+            t = now - start
+            W, R = shutil.get_terminal_size()
+            try:
+                stamp = os.stat(EVENTS).st_mtime
+            except OSError:
+                stamp = None
+            if (W, R, now // 60, stamp) != key:
+                if not key or key[:2] != (W, R):
+                    shown = [None] * (W * R)
+                    out.write("\x1b[2J")
+                elif stamp != key[3] and not meteor:
+                    next_meteor = t  # a shooting star to mark the news
+                key, S = (W, R, now // 60, stamp), scene(name, W, R, now, finished(start, rex_tab()), note)
+            if meteor and t - meteor[4] > meteor[5]:
+                meteor, next_meteor = None, t + 2 + rng.expovariate(1 / 9)
+            if not meteor and t > next_meteor:
+                meteor = new_meteor(rng, W, base(name, W, R).hy, t)
+            buf, last = ["\x1b[?2026h"], -2
+            for i, c in enumerate(frame(name, W, R, S, t, meteor)):
+                if c != shown[i]:
+                    if i != last + 1 or i % W == 0:
+                        buf.append("\x1b[%d;%dH" % (i // W + 1, i % W + 1))
+                    buf.append(c)
+                    shown[i], last = c, i
+            out.write("".join(buf) + "\x1b[?2026l")
+            out.flush()
+            if select.select([fd], [], [], 1 / 24 if meteor else 1 / 8)[0]:
+                data = os.read(fd, 4096)
+                if unlocks(data):
+                    break
+                front = focused(data)
+                if front is not None and front != bool(release):  # hold the keys only while this tab is in front
+                    if release:
+                        release()
+                        release = None
+                    else:
+                        release = hold_keys()[1]
+    finally:
+        if release:
+            release()
+        out.write("\x1b[?1004l\x1b[?2004l\x1b[0m\x1b[?7h\x1b[?25h\x1b[?1049l")
+        out.flush()
+        termios.tcsetattr(fd, termios.TCSAFLUSH, saved)
+
+
+if __name__ == "__main__":
+    names = list(SCENES)
+    arg = sys.argv[1] if len(sys.argv) > 1 else random.choice(names)
+    arg = names[int(arg) - 1] if arg.isdigit() and 1 <= int(arg) <= len(names) else arg
+    if arg == "--check":
+        assert all(map(unlocks, (b"q", b"xq", b"\x1b[Aq")))
+        assert focused(b"\x1b[Ox\x1b[I") is True and focused(b"\x1b[I\x1b[O") is False and focused(b"q") is None
+        assert not any(map(unlocks, (b"x", b"Q", b"\x03", b"\x1a", b"\x1c", b"\x1b[200~quit\x1b[201~", b"\x1b[A", b"\x1bq")))
+        for name in SCENES:
+            for W, R in ((1, 1), (7, 3), (40, 12), (115, 36), (300, 90)):
+                S = scene(name, W, R, time.time(), [(time.time(), "faceless-yt"), (time.time() - 9e4, "x")])
+                for t in (0.0, .4, 1.0):
+                    cells = frame(name, W, R, S, t, new_meteor(random.Random(1), W, base(name, W, R).hy, 0.0))
+                    assert len(cells) == W * R, (name, W, R, len(cells))
+        print("ok")
+    elif arg == "--notify":
+        notify()
+    elif arg in SCENES:
+        main(arg)
+    else:
+        sys.exit(f"usage: nightsky [{'|'.join(map(str, range(1, len(names) + 1)))}]  "
+                 f"({', '.join(f'{i} {n}' for i, n in enumerate(names, 1))})")
