@@ -1,6 +1,6 @@
 # claude
 
-My Claude Code skills and subagents.
+My Claude Code skills and subagents. **Deprecated:** the live copy is the workspace repo's `agents/` folder (your links point there); this one is kept for reference.
 
 ## Install
 
